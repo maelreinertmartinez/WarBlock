@@ -14,10 +14,6 @@ export function dirDelta(dir: Direction): Position {
   }
 }
 
-/**
- * Direction from `from` to an immediately adjacent `to` (orthogonal only).
- * Returns null if cells are not adjacent.
- */
 export function adjacentDirection(from: Position, to: Position): Direction | null {
   const dr = to.row - from.row
   const dc = to.col - from.col
@@ -28,10 +24,6 @@ export function adjacentDirection(from: Position, to: Position): Direction | nul
   return null
 }
 
-/**
- * Direction from `from` toward `to` based on predominant axis.
- * Used for action hover — any cell on the board gives a direction.
- */
 export function hoverDirection(from: Position, to: Position): Direction | null {
   const dr = to.row - from.row
   const dc = to.col - from.col
@@ -40,12 +32,7 @@ export function hoverDirection(from: Position, to: Position): Direction | null {
   return dc > 0 ? 'right' : 'left'
 }
 
-/** Cells the bomb would hit (stops before wall_item, truncated at grid edge). */
-export function bombPreviewCells(
-  grid: CellType[][],
-  from: Position,
-  dir: Direction,
-): Position[] {
+export function bombPreviewCells(grid: CellType[][], from: Position, dir: Direction): Position[] {
   const d = dirDelta(dir)
   const cells: Position[] = []
   let pos = { ...from }
@@ -59,7 +46,6 @@ export function bombPreviewCells(
   return cells
 }
 
-/** Cells where the wall_item would be placed. */
 export function wallPreviewCells(from: Position, dir: Direction): Position[] {
   const d = dirDelta(dir)
   const front: Position = { row: from.row + d.row, col: from.col + d.col }
@@ -78,21 +64,90 @@ export function wallPreviewCells(from: Position, dir: Direction): Position[] {
   return cells.filter(inBounds)
 }
 
+/** Cells a mega_bomb would hit (3-wide swath). */
+export function megaBombPreviewCells(grid: CellType[][], from: Position, dir: Direction): Position[] {
+  const d = dirDelta(dir)
+  const perp: Position = (dir === 'up' || dir === 'down') ? { row: 0, col: 1 } : { row: 1, col: 0 }
+  const cells: Position[] = []
+  let pos = { ...from }
+  for (let step = 0; step < 8; step++) {
+    const front: Position = { row: pos.row + d.row, col: pos.col + d.col }
+    if (!inBounds(front)) break
+    if (grid[front.row]![front.col] === 'wall_item') break
+    for (const cell of [front, { row: front.row + perp.row, col: front.col + perp.col }, { row: front.row - perp.row, col: front.col - perp.col }]) {
+      if (inBounds(cell) && grid[cell.row]![cell.col] !== 'wall_item') cells.push(cell)
+    }
+    pos = front
+  }
+  return cells
+}
+
+/** Volcano growth rings — layers[0] = cycle 2 (ring 1), layers[3] = cycle 5 (ring 4). */
+export interface PreviewLayer { cells: Position[]; alpha: number }
+
+export function volcanoPreviewLayers(center: Position): PreviewLayer[] {
+  const layers: PreviewLayer[] = []
+  const alphas = [0.55, 0.38, 0.22, 0.12]
+  const existing = new Set<string>([`${center.row},${center.col}`])
+
+  for (let radius = 1; radius <= 4; radius++) {
+    const ring: Position[] = []
+    for (let dr = -radius; dr <= radius; dr++) {
+      const absDc = radius - Math.abs(dr)
+      for (const dc of absDc === 0 ? [0] : [absDc, -absDc]) {
+        const p: Position = { row: center.row + dr, col: center.col + dc }
+        const key = `${p.row},${p.col}`
+        if (inBounds(p) && !existing.has(key)) {
+          ring.push(p)
+          existing.add(key)
+        }
+      }
+    }
+    layers.push({ cells: ring, alpha: alphas[radius - 1] ?? 0.1 })
+  }
+  return layers
+}
+
+/**
+ * All teleporter destinations for a given position.
+ * Scans from the opposite wall toward the player to find the farthest empty cell.
+ * Returns 1 destination (non-corner border) or 2 (corner).
+ */
+export function teleporterPreviewCells(from: Position, grid: CellType[][]): Position[] {
+  const size = GRID_SIZE
+  const results: Position[] = []
+
+  function nearestFromWall(startRow: number, startCol: number, dr: number, dc: number): Position | null {
+    let r = startRow, c = startCol
+    while (r >= 0 && r < size && c >= 0 && c < size) {
+      if (grid[r]?.[c] === 'empty') return { row: r, col: c }
+      r += dr; c += dc
+    }
+    return null
+  }
+
+  if (from.row === 0)        { const p = nearestFromWall(size - 1, from.col, -1,  0); if (p) results.push(p) }
+  if (from.row === size - 1) { const p = nearestFromWall(0,        from.col,  1,  0); if (p) results.push(p) }
+  if (from.col === 0)        { const p = nearestFromWall(from.row,  size - 1,  0, -1); if (p) results.push(p) }
+  if (from.col === size - 1) { const p = nearestFromWall(from.row,  0,         0,  1); if (p) results.push(p) }
+
+  return results
+}
+
 // ---------------------------------------------------------------------------
-// Canvas overlay type (passed from GameScreen → GameCanvas)
+// Canvas overlay type
 // ---------------------------------------------------------------------------
 
 export interface CanvasOverlay {
-  /** Pending move trail cells (shown in a faint color) */
   trailPreview: Position[]
-  /** Ghost position of the player after pending steps */
   pendingPos: Position | null
-  /** Adjacent cells the player can click to take the next move step (green) */
   stepTargets: Position[]
-  /** Direction cells shown when action type is selected but not yet previewed (amber) */
   actionTargets: Position[]
-  /** Full action preview after first click (red=bomb, yellow=wall) */
-  actionPreview: { type: 'bomb' | 'wall'; cells: Position[] } | null
+  actionPreview: {
+    type: string
+    cells: Position[]
+    layers?: PreviewLayer[]
+  } | null
 }
 
 export const EMPTY_OVERLAY: CanvasOverlay = {

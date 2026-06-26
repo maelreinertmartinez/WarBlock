@@ -21,12 +21,14 @@ import {
 import {
   type InternalVolcano,
   type InternalGuidedBomb,
+  type InternalPortal,
   type ItemContext,
   applyVolcano,
   applyTeleporter,
   applyMegaBomb,
   applyGuidedBomb,
   applyMoveGuidedBomb,
+  applyExplodeGuidedBomb,
   processCycleEffects,
 } from './itemActions'
 
@@ -88,8 +90,10 @@ export class GameEngine {
   private eliminationCounter: number
   private activeVolcanoes: InternalVolcano[]
   private activeGuidedBombs: InternalGuidedBomb[]
+  private activePortals: InternalPortal[]
   private playersToActThisCycle: Set<string>
   private idCounter: number
+  private moveStepsTaken: number
 
   constructor(id: string) {
     this.id = id
@@ -104,8 +108,10 @@ export class GameEngine {
     this.eliminationCounter = 0
     this.activeVolcanoes = []
     this.activeGuidedBombs = []
+    this.activePortals = []
     this.playersToActThisCycle = new Set()
     this.idCounter = 0
+    this.moveStepsTaken = 0
   }
 
   addPlayer(player: Player): void {
@@ -146,6 +152,7 @@ export class GameEngine {
       turnOrder: [...this.turnOrder],
       currentPlayerIndex: this.currentPlayerIndex,
       phase: this.phase,
+      moveStepsTaken: this.moveStepsTaken,
       round: this.round,
       status: this.status,
       activeVolcanoes: this.activeVolcanoes.map(v => ({
@@ -153,6 +160,9 @@ export class GameEngine {
       })),
       activeGuidedBombs: this.activeGuidedBombs.map(b => ({
         id: b.id, ownerId: b.ownerId, position: { ...b.position }, turnsLeft: b.turnsLeft,
+      })),
+      activePortals: this.activePortals.map(p => ({
+        id: p.id, ownerId: p.ownerId, posA: { ...p.posA }, posB: { ...p.posB },
       })),
     }
   }
@@ -173,10 +183,17 @@ export class GameEngine {
 
     for (let i = 0; i < steps; i++) {
       const next: Position = { row: pos.row + delta.row, col: pos.col + delta.col }
-      if (!inBounds(next, GRID_SIZE) || this.grid[next.row]![next.col] !== 'empty') break
+      const cellType = inBounds(next, GRID_SIZE) ? this.grid[next.row]![next.col] : null
+      if (!cellType || (cellType !== 'empty' && cellType !== 'portal')) break
+      if (this.players.some(p => p.alive && p.id !== playerId && posEqual(p.position, next))) break
       this.grid[pos.row]![pos.col] = 'trail'
       trail.push({ ...pos })
       pos = next
+      if (cellType === 'portal') {
+        const portal = this.activePortals.find(p => posEqual(p.posA, next) || posEqual(p.posB, next))
+        if (portal) pos = posEqual(portal.posA, next) ? { ...portal.posB } : { ...portal.posA }
+        break
+      }
     }
 
     if (trail.length === 0) throw new Error('Cannot move in that direction')
@@ -186,34 +203,53 @@ export class GameEngine {
     return events
   }
 
-  movePath(playerId: string, path: Position[]): GameEvent[] {
+  moveStep(playerId: string, next: Position): GameEvent[] {
     if (this.phase !== 'move') throw new Error('Not in move phase')
     const player = this.currentLivePlayer()
     if (player.id !== playerId) throw new Error('Not your turn')
-    if (path.length < 1 || path.length > MOVE_MAX_STEPS) throw new Error(`Path must be 1–${MOVE_MAX_STEPS} steps`)
+    if (this.moveStepsTaken >= MOVE_MAX_STEPS) throw new Error('Maximum steps reached')
 
-    const from: Position = { ...player.position }
-    const trail: Position[] = []
-    let pos: Position = { ...player.position }
-
-    for (const next of path) {
-      const dr = Math.abs(next.row - pos.row)
-      const dc = Math.abs(next.col - pos.col)
-      if (dr + dc !== 1) throw new Error('Path steps must be orthogonally adjacent')
-      if (!inBounds(next, GRID_SIZE)) throw new Error('Path out of bounds')
-      if (this.grid[next.row]![next.col] !== 'empty') throw new Error('Path cell is not empty')
-      this.grid[pos.row]![pos.col] = 'trail'
-      trail.push({ ...pos })
-      pos = next
+    const pos = player.position
+    const dr = Math.abs(next.row - pos.row)
+    const dc = Math.abs(next.col - pos.col)
+    if (dr + dc !== 1) throw new Error('Must move to orthogonally adjacent cell')
+    if (!inBounds(next, GRID_SIZE)) throw new Error('Out of bounds')
+    const cellType = this.grid[next.row]![next.col]
+    if (cellType !== 'empty' && cellType !== 'portal') throw new Error('Cell is not empty')
+    if (this.players.some(p => p.alive && p.id !== playerId && posEqual(p.position, next))) {
+      throw new Error('Cell is occupied by another player')
+    }
+    if (this.activeGuidedBombs.some(b => posEqual(b.position, next))) {
+      throw new Error('Cell is blocked by a guided bomb')
     }
 
-    player.position = pos
-    this.phase = 'action'
-    return [{ type: 'player_moved', playerId, from, to: { ...pos }, trail }]
+    const from: Position = { ...pos }
+    this.grid[pos.row]![pos.col] = 'trail'
+    let to: Position = { ...next }
+
+    if (cellType === 'portal') {
+      const portal = this.activePortals.find(p => posEqual(p.posA, next) || posEqual(p.posB, next))
+      if (portal) to = posEqual(portal.posA, next) ? { ...portal.posB } : { ...portal.posA }
+    }
+
+    player.position = { ...to }
+    this.moveStepsTaken++
+
+    if (this.moveStepsTaken >= MOVE_MAX_STEPS) this.phase = 'action'
+
+    return [{ type: 'player_moved', playerId, from, to, trail: [from] }]
+  }
+
+  /** Legacy path-based move (kept for AI/tests). */
+  movePath(playerId: string, path: Position[]): GameEvent[] {
+    const events: GameEvent[] = []
+    for (const next of path) events.push(...this.moveStep(playerId, next))
+    return events
   }
 
   performAction(playerId: string, action: PlayerAction): GameEvent[] {
-    if (this.phase !== 'action') throw new Error('Not in action phase')
+    if (this.phase !== 'action' && this.phase !== 'move') throw new Error('Not in action or move phase')
+    if (this.phase === 'move') this.phase = 'action'
     const player = this.currentLivePlayer()
     if (player.id !== playerId) throw new Error('Not your turn')
 
@@ -229,7 +265,7 @@ export class GameEngine {
       events.push(...applyVolcano(ctx, player, action.direction))
     } else if (action.type === 'use_teleporter') {
       this.validateAndUseItem(player, 'teleporter')
-      events.push(...applyTeleporter(ctx, player))
+      events.push(...applyTeleporter(ctx, player, action.direction))
     } else if (action.type === 'use_mega_bomb') {
       this.validateAndUseItem(player, 'mega_bomb')
       events.push(...applyMegaBomb(ctx, player, action.direction))
@@ -238,6 +274,8 @@ export class GameEngine {
       events.push(...applyGuidedBomb(ctx, player, action.direction))
     } else if (action.type === 'move_guided_bomb') {
       events.push(...applyMoveGuidedBomb(ctx, player, action.direction))
+    } else if (action.type === 'explode_guided_bomb') {
+      events.push(...applyExplodeGuidedBomb(ctx, player))
     }
 
     events.push(...this.advanceGame())
@@ -252,6 +290,7 @@ export class GameEngine {
     this.eliminationCounter = 0
     this.activeVolcanoes = []
     this.activeGuidedBombs = []
+    this.activePortals = []
 
     this.players.forEach((p, i) => {
       p.position = { ...CORNERS[i]! }
@@ -264,6 +303,7 @@ export class GameEngine {
     const offset = (round - 1) % ids.length
     this.turnOrder = [...ids.slice(offset), ...ids.slice(0, offset)]
     this.currentPlayerIndex = 0
+    this.moveStepsTaken = 0
     this.playersToActThisCycle = new Set(ids)
     this.phase = 'move'
     this.checkAndSkipBlockedPlayers()
@@ -338,7 +378,7 @@ export class GameEngine {
     for (let i = 1; i <= n; i++) {
       const idx = (this.currentPlayerIndex + i) % n
       const p = this.playerById(this.turnOrder[idx]!)
-      if (p?.alive) { this.currentPlayerIndex = idx; return }
+      if (p?.alive) { this.currentPlayerIndex = idx; this.moveStepsTaken = 0; return }
     }
   }
 
@@ -364,6 +404,7 @@ export class GameEngine {
       players: this.players,
       activeVolcanoes: this.activeVolcanoes,
       activeGuidedBombs: this.activeGuidedBombs,
+      activePortals: this.activePortals,
       eliminate: (id, reason) => this.eliminatePlayer(id, reason),
       nextId: () => String(++this.idCounter),
     }
@@ -424,7 +465,12 @@ export class GameEngine {
     return (['up', 'down', 'left', 'right'] as Direction[]).some(dir => {
       const delta = directionDelta(dir)
       const next: Position = { row: player.position.row + delta.row, col: player.position.col + delta.col }
-      return inBounds(next, GRID_SIZE) && this.grid[next.row]![next.col] === 'empty'
+      if (!inBounds(next, GRID_SIZE)) return false
+      const cell = this.grid[next.row]![next.col]
+      if (cell !== 'empty' && cell !== 'portal') return false
+      if (this.players.some(p => p.alive && p.id !== player.id && posEqual(p.position, next))) return false
+      if (this.activeGuidedBombs.some(b => posEqual(b.position, next))) return false
+      return true
     })
   }
 

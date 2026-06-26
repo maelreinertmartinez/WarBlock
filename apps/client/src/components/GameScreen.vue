@@ -57,11 +57,11 @@
       <!-- Status text -->
       <div class="panel-status">
         <template v-if="aiThinking">🤖 IA réfléchit…</template>
-        <template v-else-if="isHumanTurn && state.phase === 'move' && !pendingMove">
-          Clique une case adjacente
+        <template v-else-if="isHumanTurn && state.phase === 'move' && state.moveStepsTaken === 0">
+          Clique une case adjacente (max 5)
         </template>
-        <template v-else-if="isHumanTurn && state.phase === 'move' && pendingMove">
-          {{ pendingMove.steps }}/5 pas — continue ou confirme
+        <template v-else-if="isHumanTurn && state.phase === 'move' && state.moveStepsTaken > 0">
+          {{ state.moveStepsTaken }}/5 — déplace encore ou choisis une action
         </template>
         <template v-else-if="isHumanTurn && state.phase === 'action' && !selectedAction">
           Choisis une action
@@ -73,13 +73,6 @@
           2e clic → confirmer
         </template>
       </div>
-
-      <!-- Confirm move button -->
-      <button
-        v-if="pendingMove && isHumanTurn && state.phase === 'move'"
-        class="btn-confirm"
-        @click="confirmMove"
-      >✔ Confirmer ({{ pendingMove.steps }} pas)</button>
 
       <!-- Separator -->
       <div class="panel-sep" />
@@ -124,22 +117,47 @@
       <!-- Separator -->
       <div class="panel-sep" />
 
-      <!-- Consumables (future Phase 4 — disabled placeholders) -->
-      <div class="panel-consumables-header">Consommables :</div>
-      <div class="panel-actions">
-        <button class="action-item inactive" disabled>
-          <span class="action-icon">🌋</span>
-          <span class="action-label">Volcan</span>
-        </button>
-        <button class="action-item inactive" disabled>
-          <span class="action-icon">🚀</span>
-          <span class="action-label">Missile</span>
-        </button>
-        <button class="action-item inactive" disabled>
-          <span class="action-icon">🌀</span>
-          <span class="action-label">Teleporter</span>
-        </button>
-      </div>
+      <!-- Items (Phase 4) -->
+      <template v-if="humanItems.available.length">
+        <div class="panel-consumables-header">Items :</div>
+        <div class="panel-actions">
+          <button
+            v-for="item in humanItems.available"
+            :key="item"
+            class="action-item"
+            :class="{
+              active: selectedAction === item,
+              inactive: humanItems.used.includes(item) || isItemDisabled(item),
+            }"
+            :disabled="!isActionPhase || humanItems.used.includes(item) || isItemDisabled(item)"
+            @click="useItem(item)"
+          >
+            <span class="action-icon">{{ ITEM_META[item].icon }}</span>
+            <span class="action-label">{{ ITEM_META[item].label }}</span>
+            <span v-if="humanItems.used.includes(item)" class="item-used-badge">✓</span>
+          </button>
+          <!-- Guided bomb controls -->
+          <template v-if="hasActiveGuidedBomb">
+            <button
+              class="action-item"
+              :class="{ active: selectedAction === 'move_guided_bomb' }"
+              :disabled="!isActionPhase || activeGuidedBombTurnsLeft <= 0"
+              @click="toggleAction('move_guided_bomb')"
+            >
+              <span class="action-icon">➡️</span>
+              <span class="action-label">Déplacer ({{ activeGuidedBombTurnsLeft }})</span>
+            </button>
+            <button
+              class="action-item"
+              :disabled="!isActionPhase"
+              @click="doAction({ type: 'explode_guided_bomb' })"
+            >
+              <span class="action-icon">💥</span>
+              <span class="action-label">Exploser</span>
+            </button>
+          </template>
+        </div>
+      </template>
 
       <!-- Abandon (mobile inline) -->
       <button class="btn-abandon-inline" @click="emit('abandon')">Abandonner</button>
@@ -153,10 +171,13 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import GameCanvas from './GameCanvas.vue'
 import { GameEngine } from '@warblock/engine'
 import { computeAIMove, computeAIAction } from '../game/AIPlayer'
-import type { Direction, FullGameState, PlayerAction, Position } from '@warblock/shared'
+import type { Direction, FullGameState, PlayerAction, Position, ItemType } from '@warblock/shared'
+import { getUnlockedItems } from '@warblock/engine'
 import {
   inBounds, dirDelta, adjacentDirection, hoverDirection,
-  bombPreviewCells, wallPreviewCells, EMPTY_OVERLAY,
+  bombPreviewCells, wallPreviewCells, megaBombPreviewCells,
+  volcanoPreviewLayers, teleporterPreviewCells,
+  EMPTY_OVERLAY,
 } from '../game/gameUtils'
 import type { CanvasOverlay } from '../game/gameUtils'
 
@@ -171,24 +192,23 @@ const emit = defineEmits<{
   'abandon': []
 }>()
 
+const GAMES_PLAYED = 10  // unlock all items — wire to persistence later
+const ALL_ITEMS: ItemType[] = ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb']
+
 const engine = new GameEngine('local')
 engine.addPlayer({ id: HUMAN_ID, name: 'Toi' })
 engine.addPlayer({ id: AI_ID, name: 'IA' })
+engine.setPlayerItems(HUMAN_ID, ALL_ITEMS)
 engine.start()
 
 const state      = ref<FullGameState>(engine.getState() as FullGameState)
 const toast      = ref('')
 const aiThinking = ref(false)
 
-const pendingMove = ref<{
-  steps: number
-  path: Position[]
-  currentPos: Position
-} | null>(null)
-
-const selectedAction = ref<'bomb' | 'wall' | null>(null)
+type ActionMode = 'bomb' | 'wall' | ItemType | 'move_guided_bomb' | null
+const selectedAction = ref<ActionMode>(null)
 /** Direction chosen on first canvas click (action phase) — second click confirms */
-const pendingActionPreview = ref<{ direction: Direction; cells: Position[] } | null>(null)
+const pendingActionPreview = ref<{ direction: Direction; cells: Position[]; layers?: { cells: Position[]; alpha: number }[] } | null>(null)
 
 // ── Zoom / pan ──────────────────────────────────────────────────────────────
 const viewportRef = ref<HTMLElement | null>(null)
@@ -327,7 +347,10 @@ let toastTimer = 0
 
 const currentPlayerId = computed(() => state.value.turnOrder[state.value.currentPlayerIndex])
 const isHumanTurn     = computed(() => currentPlayerId.value === HUMAN_ID)
-const isActionPhase   = computed(() => isHumanTurn.value && state.value.phase === 'action' && !aiThinking.value)
+const isActionPhase   = computed(() =>
+  isHumanTurn.value && !aiThinking.value &&
+  (state.value.phase === 'action' || (state.value.phase === 'move' && state.value.moveStepsTaken >= 1))
+)
 
 const humanPlayer = computed(() => state.value.players.find(p => p.id === HUMAN_ID))
 
@@ -336,49 +359,71 @@ const overlay = computed((): CanvasOverlay => {
   const s = state.value
 
   if (s.phase === 'move') {
-    const pending = pendingMove.value
-    const currentPos = pending?.currentPos ?? humanPlayer.value?.position
-    if (!currentPos) return EMPTY_OVERLAY
-
+    const playerPos = humanPlayer.value?.position
+    if (!playerPos) return EMPTY_OVERLAY
     const stepTargets: Position[] = []
-    if (!pending || pending.steps < 5) {
-      const dirs: Direction[] = ['up', 'down', 'left', 'right']
-      for (const d of dirs) {
+    if (s.moveStepsTaken < 5) {
+      for (const d of (['up', 'down', 'left', 'right'] as Direction[])) {
         const dv = dirDelta(d)
-        const next: Position = { row: currentPos.row + dv.row, col: currentPos.col + dv.col }
-        if (
-          inBounds(next) &&
-          s.grid[next.row]![next.col] === 'empty' &&
-          !(pending?.path.some(p => p.row === next.row && p.col === next.col))
-        ) stepTargets.push(next)
+        const next: Position = { row: playerPos.row + dv.row, col: playerPos.col + dv.col }
+        const cellType = s.grid[next.row]?.[next.col]
+        const isOccupied = s.players.some(p => p.alive && p.id !== HUMAN_ID && p.position.row === next.row && p.position.col === next.col)
+        const hasBomb = s.activeGuidedBombs.some(b => b.position.row === next.row && b.position.col === next.col)
+        if (inBounds(next) && (cellType === 'empty' || cellType === 'portal') && !isOccupied && !hasBomb)
+          stepTargets.push(next)
       }
     }
-
-    const startPos = humanPlayer.value?.position
-    const trailPreview = pending && startPos
-      ? [startPos, ...pending.path.slice(0, -1)]
-      : []
-
-    return { trailPreview, pendingPos: pending?.currentPos ?? null, stepTargets, actionTargets: [], actionPreview: null }
+    if (selectedAction.value && s.moveStepsTaken >= 1) {
+      const mode = selectedAction.value
+      // Teleporter: show all destinations immediately (no direction click needed)
+      if (mode === 'teleporter') {
+        return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
+      }
+      if (pendingActionPreview.value) {
+        return { ...EMPTY_OVERLAY, actionPreview: { type: mode, cells: pendingActionPreview.value.cells, layers: pendingActionPreview.value.layers } }
+      }
+      const refPos = mode === 'move_guided_bomb'
+        ? (s.activeGuidedBombs.find(b => b.ownerId === HUMAN_ID)?.position ?? playerPos)
+        : playerPos
+      const actionTargets: Position[] = []
+      for (const d2 of (['up', 'down', 'left', 'right'] as Direction[])) {
+        const dv2 = dirDelta(d2)
+        const first: Position = { row: refPos.row + dv2.row, col: refPos.col + dv2.col }
+        if (inBounds(first)) actionTargets.push(first)
+      }
+      return { trailPreview: [], pendingPos: null, stepTargets: [], actionTargets, actionPreview: null }
+    }
+    return { trailPreview: [], pendingPos: null, stepTargets, actionTargets: [], actionPreview: null }
   }
 
   if (s.phase === 'action' && selectedAction.value) {
     const playerPos = humanPlayer.value?.position
     if (!playerPos) return EMPTY_OVERLAY
+    const mode = selectedAction.value
+
+    // Teleporter: show all destinations immediately
+    if (mode === 'teleporter') {
+      return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
+    }
 
     if (pendingActionPreview.value) {
-      // Preview set — second click will confirm: show full preview in its color
       return {
         ...EMPTY_OVERLAY,
-        actionPreview: { type: selectedAction.value, cells: pendingActionPreview.value.cells },
+        actionPreview: {
+          type: mode,
+          cells: pendingActionPreview.value.cells,
+          layers: pendingActionPreview.value.layers,
+        },
       }
     }
 
-    // No preview yet — show the 4 direction targets (amber) so user knows where to click
+    const refPos = mode === 'move_guided_bomb'
+      ? (s.activeGuidedBombs.find(b => b.ownerId === HUMAN_ID)?.position ?? playerPos)
+      : playerPos
     const actionTargets: Position[] = []
     for (const d of (['up', 'down', 'left', 'right'] as Direction[])) {
       const dv = dirDelta(d)
-      const first: Position = { row: playerPos.row + dv.row, col: playerPos.col + dv.col }
+      const first: Position = { row: refPos.row + dv.row, col: refPos.col + dv.col }
       if (inBounds(first)) actionTargets.push(first)
     }
     return { ...EMPTY_OVERLAY, actionTargets }
@@ -388,8 +433,7 @@ const overlay = computed((): CanvasOverlay => {
 })
 
 watch([() => state.value.phase, () => state.value.currentPlayerIndex], () => {
-  pendingMove.value        = null
-  selectedAction.value     = null
+  selectedAction.value       = null
   pendingActionPreview.value = null
 })
 
@@ -426,50 +470,75 @@ function onCellClick(cell: Position) {
 }
 
 function handleMoveClick(cell: Position) {
-  const s = state.value
-  const pending = pendingMove.value
-  const currentPos = pending?.currentPos ?? humanPlayer.value?.position
-  if (!currentPos) return
-  if (!adjacentDirection(currentPos, cell)) return
-  if (s.grid[cell.row]?.[cell.col] !== 'empty') return
-  if (pending?.path.some(p => p.row === cell.row && p.col === cell.col)) return
-
-  const newPath = [...(pending?.path ?? []), cell]
-  pendingMove.value = { steps: newPath.length, path: newPath, currentPos: cell }
-  if (newPath.length >= 5) confirmMove()
+  // If an action/item is selected, all clicks go to action handler
+  if (selectedAction.value) { handleActionClick(cell); return }
+  const playerPos = humanPlayer.value?.position
+  if (!playerPos) return
+  if (!adjacentDirection(playerPos, cell)) return
+  try { refresh(engine.moveStep(HUMAN_ID, cell)) } catch (e) { showToast((e as Error).message) }
 }
 
 function handleActionClick(cell: Position) {
   if (!selectedAction.value) return
   const playerPos = humanPlayer.value?.position
   if (!playerPos) return
-  const dir = hoverDirection(playerPos, cell)
+  const mode = selectedAction.value
+
+  // For move_guided_bomb, direction is relative to the bomb's position
+  const refPos = mode === 'move_guided_bomb'
+    ? (state.value.activeGuidedBombs.find(b => b.ownerId === HUMAN_ID)?.position ?? playerPos)
+    : playerPos
+
+  // Teleporter: 1-click confirm — destinations shown immediately in overlay
+  if (mode === 'teleporter') {
+    const dir = hoverDirection(playerPos, cell)
+    if (!dir) return
+    doAction({ type: 'use_teleporter', direction: dir })
+    selectedAction.value = null
+    return
+  }
+
+  const dir = hoverDirection(refPos, cell)
   if (!dir) return
 
   if (!pendingActionPreview.value) {
-    // First click: compute and show the preview
-    const cells = selectedAction.value === 'bomb'
-      ? bombPreviewCells(state.value.grid, playerPos, dir)
-      : wallPreviewCells(playerPos, dir)
-    pendingActionPreview.value = { direction: dir, cells }
+    let cells: Position[] = []
+    let layers = undefined
+    if (mode === 'bomb') {
+      cells = bombPreviewCells(state.value.grid, playerPos, dir)
+    } else if (mode === 'wall') {
+      cells = wallPreviewCells(playerPos, dir)
+    } else if (mode === 'mega_bomb') {
+      cells = megaBombPreviewCells(state.value.grid, playerPos, dir)
+    } else if (mode === 'volcano') {
+      const d = dirDelta(dir)
+      const center = { row: playerPos.row + d.row, col: playerPos.col + d.col }
+      cells = inBounds(center) ? [center] : []
+      layers = volcanoPreviewLayers(center)
+    } else if (mode === 'guided_bomb') {
+      const d = dirDelta(dir)
+      const target = { row: playerPos.row + d.row, col: playerPos.col + d.col }
+      cells = inBounds(target) ? [target] : []
+    } else if (mode === 'move_guided_bomb') {
+      const d = dirDelta(dir)
+      const target = { row: refPos.row + d.row, col: refPos.col + d.col }
+      cells = inBounds(target) ? [target] : []
+    }
+    pendingActionPreview.value = { direction: dir, cells, layers }
   } else {
-    // Second click: confirm the pending preview (direction is already locked)
-    doAction({ type: selectedAction.value, direction: pendingActionPreview.value.direction })
+    const confirmedDir = pendingActionPreview.value.direction
+    if (mode === 'bomb' || mode === 'wall') {
+      doAction({ type: mode, direction: confirmedDir })
+    } else if (mode === 'volcano')          doAction({ type: 'use_volcano',     direction: confirmedDir })
+    else if (mode === 'mega_bomb')          doAction({ type: 'use_mega_bomb',   direction: confirmedDir })
+    else if (mode === 'guided_bomb')        doAction({ type: 'use_guided_bomb', direction: confirmedDir })
+    else if (mode === 'move_guided_bomb')   doAction({ type: 'move_guided_bomb', direction: confirmedDir })
     pendingActionPreview.value = null
     selectedAction.value = null
   }
 }
 
-function confirmMove() {
-  const m = pendingMove.value
-  if (!m || m.steps < 1) return
-  pendingMove.value = null
-  try {
-    refresh(engine.movePath(HUMAN_ID, m.path))
-  } catch (e) { showToast((e as Error).message) }
-}
-
-function toggleAction(type: 'bomb' | 'wall') {
+function toggleAction(type: NonNullable<ActionMode>) {
   if (!isActionPhase.value) return
   if (selectedAction.value === type) {
     selectedAction.value = null
@@ -480,9 +549,49 @@ function toggleAction(type: 'bomb' | 'wall') {
   }
 }
 
+const ITEM_META: Record<ItemType, { icon: string; label: string; needsDir: boolean }> = {
+  volcano:     { icon: '🌋', label: 'Volcan',      needsDir: true  },
+  teleporter:  { icon: '🌀', label: 'Téléporteur', needsDir: false },
+  mega_bomb:   { icon: '💥', label: 'Mega Bombe',  needsDir: true  },
+  guided_bomb: { icon: '🚀', label: 'Bombe guidée', needsDir: true  },
+}
+
+const humanItems = computed(() => {
+  const player = humanPlayer.value
+  if (!player) return { available: [] as ItemType[], used: [] as ItemType[] }
+  return player.items
+})
+
+const humanOnBorder = computed(() => {
+  const pos = humanPlayer.value?.position
+  if (!pos) return false
+  const g = state.value.gridSize
+  return pos.row === 0 || pos.row === g - 1 || pos.col === 0 || pos.col === g - 1
+})
+
+function isItemDisabled(item: ItemType): boolean {
+  if (item === 'teleporter') return !humanOnBorder.value
+  return false
+}
+
+const hasActiveGuidedBomb = computed(() =>
+  state.value.activeGuidedBombs.some(b => b.ownerId === HUMAN_ID),
+)
+
+const activeGuidedBombTurnsLeft = computed(() =>
+  state.value.activeGuidedBombs.find(b => b.ownerId === HUMAN_ID)?.turnsLeft ?? 0,
+)
+
+function useItem(item: ItemType) {
+  if (!isActionPhase.value) return
+  if (humanItems.value.used.includes(item)) return
+  toggleAction(item)
+}
+
 function doAction(action: PlayerAction) {
-  if (!isHumanTurn.value || state.value.phase !== 'action') return
-  refresh(engine.performAction(HUMAN_ID, action))
+  if (!isHumanTurn.value) return
+  if (state.value.phase !== 'action' && state.value.phase !== 'move') return
+  try { refresh(engine.performAction(HUMAN_ID, action)) } catch (e) { showToast((e as Error).message) }
 }
 
 function runAI() {
@@ -515,7 +624,7 @@ function handleKey(e: KeyboardEvent) {
     if (n >= 1 && n <= 5) { kbdSteps = n; return }
     if (DIR_KEY[e.key] && kbdSteps > 0) {
       try { refresh(engine.move(HUMAN_ID, DIR_KEY[e.key]!, kbdSteps)) } catch (err) { showToast((err as Error).message) }
-      pendingMove.value = null; kbdSteps = 0
+      kbdSteps = 0
     }
   }
   if (state.value.phase === 'action') {
@@ -692,6 +801,7 @@ onUnmounted(() => {
 .action-item.active { background: #1f3a5f; color: #79c0ff; }
 .action-item.inactive { opacity: 0.35; cursor: default; }
 .action-item.pass-item { color: #8b949e; }
+.item-used-badge { font-size: 10px; color: #3fb950; margin-left: 2px; }
 
 .action-icon { font-size: 1.2rem; flex-shrink: 0; }
 .action-label { font-size: 0.88rem; }

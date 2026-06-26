@@ -25,6 +25,8 @@ const C = {
   empty:    '#161b22',
   trail:    '#0f3460',
   wallItem: '#e94560',
+  volcano:  '#7c2d12',
+  portal:   '#4c1d95',
   gridLine: '#21262d',
   players:  ['#4cc9f0', '#f72585', '#7209b7', '#3a0ca3'] as const,
 }
@@ -72,120 +74,156 @@ function onClick(e: MouseEvent)     {
 }
 
 // ---------------------------------------------------------------------------
-// Render
+// Render helpers
+// ---------------------------------------------------------------------------
+
+function fillCell(ctx: CanvasRenderingContext2D, p: Position, color: string, inset = 1) {
+  ctx.fillStyle = color
+  ctx.fillRect(p.col * CELL + inset, p.row * CELL + inset, CELL - inset * 2, CELL - inset * 2)
+}
+
+function strokeCell(ctx: CanvasRenderingContext2D, p: Position, color: string, lw = 2) {
+  ctx.strokeStyle = color
+  ctx.lineWidth = lw
+  ctx.strokeRect(p.col * CELL + 2, p.row * CELL + 2, CELL - 4, CELL - 4)
+}
+
+// ---------------------------------------------------------------------------
+// Draw
 // ---------------------------------------------------------------------------
 
 function draw() {
   const ctx = canvasEl.value?.getContext('2d')
   if (!ctx) return
-  const { grid, players, turnOrder, currentPlayerIndex } = props.state
+  const { grid, players, turnOrder, currentPlayerIndex, activeGuidedBombs, activePortals } = props.state
   const o = props.overlay
 
-  // Background
   ctx.fillStyle = C.bg
   ctx.fillRect(0, 0, SIZE, SIZE)
 
-  // Cells
+  // ── Cells ──
   for (let r = 0; r < GRID_SIZE; r++) {
     for (let c = 0; c < GRID_SIZE; c++) {
       const cell = grid[r]![c]
-      const x = c * CELL
-      const y = r * CELL
+      const pos = { row: r, col: c }
       if (cell === 'trail') {
-        ctx.fillStyle = C.trail
-        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
+        fillCell(ctx, pos, C.trail)
         ctx.fillStyle = '#0a2647'
-        ctx.fillRect(x + 6, y + 6, CELL - 12, CELL - 12)
+        ctx.fillRect(c * CELL + 6, r * CELL + 6, CELL - 12, CELL - 12)
       } else if (cell === 'wall_item') {
-        ctx.fillStyle = C.wallItem
-        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
+        fillCell(ctx, pos, C.wallItem)
+      } else if (cell === 'volcano') {
+        fillCell(ctx, pos, C.volcano)
+        ctx.fillStyle = '#f97316'
+        ctx.fillRect(c * CELL + 8, r * CELL + 8, CELL - 16, CELL - 16)
+      } else if (cell === 'portal') {
+        fillCell(ctx, pos, C.portal)
+        ctx.fillStyle = '#a78bfa'
+        ctx.fillRect(c * CELL + 8, r * CELL + 8, CELL - 16, CELL - 16)
       } else {
-        ctx.fillStyle = C.empty
-        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
+        fillCell(ctx, pos, C.empty)
       }
     }
   }
 
-  // Overlay: pending trail cells (blue tint)
+  // ── Overlay: trail preview ──
   if (o?.trailPreview.length) {
     for (const p of o.trailPreview) {
-      const x = p.col * CELL
-      const y = p.row * CELL
-      ctx.fillStyle = 'rgba(79,172,254,0.3)'
-      ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
-      ctx.strokeStyle = 'rgba(79,172,254,0.7)'
-      ctx.lineWidth = 2
-      ctx.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4)
+      fillCell(ctx, p, 'rgba(79,172,254,0.3)')
+      strokeCell(ctx, p, 'rgba(79,172,254,0.7)')
     }
   }
 
-  // Overlay: action targets — direction indicators before first click (amber)
+  // ── Overlay: amber action targets ──
   if (o?.actionTargets?.length) {
     for (const p of o.actionTargets) {
-      const x = p.col * CELL
-      const y = p.row * CELL
-      ctx.fillStyle = 'rgba(251,191,36,0.2)'
-      ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
-      ctx.strokeStyle = '#fbbf24'
-      ctx.lineWidth = 2
-      ctx.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4)
+      fillCell(ctx, p, 'rgba(251,191,36,0.2)')
+      strokeCell(ctx, p, '#fbbf24')
     }
   }
 
-  // Overlay: step targets (green — cells the player can click to move)
+  // ── Overlay: step targets (green) ──
   if (o?.stepTargets.length) {
     for (const p of o.stepTargets) {
-      const x = p.col * CELL
-      const y = p.row * CELL
-      ctx.fillStyle = 'rgba(74,222,128,0.2)'
-      ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
-      ctx.strokeStyle = '#4ade80'
-      ctx.lineWidth = 2
-      ctx.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4)
+      fillCell(ctx, p, 'rgba(74,222,128,0.2)')
+      strokeCell(ctx, p, '#4ade80')
     }
   }
 
-  // Overlay: action preview
+  // ── Overlay: action preview ──
   if (o?.actionPreview) {
-    const { type, cells } = o.actionPreview
+    const { type, cells, layers } = o.actionPreview
+
+    // Extra layers (e.g. volcano growth rings) drawn first
+    if (layers) {
+      for (const layer of layers) {
+        for (const p of layer.cells) {
+          fillCell(ctx, p, `rgba(249,115,22,${layer.alpha})`)
+          strokeCell(ctx, p, `rgba(251,146,60,${Math.min(1, layer.alpha * 1.5)})`)
+        }
+      }
+    }
+
     for (const p of cells) {
-      const x = p.col * CELL
-      const y = p.row * CELL
       if (type === 'bomb') {
-        ctx.fillStyle = 'rgba(233,69,96,0.4)'
-        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
-        ctx.strokeStyle = '#e94560'
-        ctx.lineWidth = 2
-        ctx.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4)
+        fillCell(ctx, p, 'rgba(233,69,96,0.4)')
+        strokeCell(ctx, p, '#e94560')
+      } else if (type === 'mega_bomb') {
+        fillCell(ctx, p, 'rgba(233,69,96,0.5)')
+        strokeCell(ctx, p, '#fb923c')
+      } else if (type === 'volcano') {
+        fillCell(ctx, p, 'rgba(124,45,18,0.8)')
+        strokeCell(ctx, p, '#f97316')
+      } else if (type === 'teleporter') {
+        fillCell(ctx, p, 'rgba(76,29,149,0.6)')
+        strokeCell(ctx, p, '#a78bfa')
+      } else if (type === 'guided_bomb') {
+        fillCell(ctx, p, 'rgba(234,179,8,0.5)')
+        strokeCell(ctx, p, '#eab308')
+      } else if (type === 'move_guided_bomb') {
+        fillCell(ctx, p, 'rgba(234,179,8,0.3)')
+        strokeCell(ctx, p, '#fbbf24')
       } else {
-        ctx.fillStyle = 'rgba(250,204,21,0.4)'
-        ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2)
-        ctx.strokeStyle = '#facc15'
-        ctx.lineWidth = 2
-        ctx.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4)
+        fillCell(ctx, p, 'rgba(250,204,21,0.4)')
+        strokeCell(ctx, p, '#facc15')
       }
     }
   }
 
-  // Grid lines
+  // ── Grid lines ──
   ctx.strokeStyle = C.gridLine
   ctx.lineWidth = 1
   for (let i = 0; i <= GRID_SIZE; i++) {
     ctx.beginPath(); ctx.moveTo(i * CELL, 0);    ctx.lineTo(i * CELL, SIZE); ctx.stroke()
-    ctx.beginPath(); ctx.moveTo(0,        i * CELL); ctx.lineTo(SIZE, i * CELL); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(SIZE, i * CELL); ctx.stroke()
   }
 
-  // Players (use pendingPos for the current player if available)
+  // ── Active guided bombs ──
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  for (const bomb of (activeGuidedBombs ?? [])) {
+    ctx.font = `${Math.floor(CELL * 0.55)}px serif`
+    ctx.fillText('💣', bomb.position.col * CELL + CELL / 2, bomb.position.row * CELL + CELL / 2)
+  }
+
+  // ── Active portals ──
+  for (const portal of (activePortals ?? [])) {
+    ctx.font = `${Math.floor(CELL * 0.45)}px serif`
+    for (const pos of [portal.posA, portal.posB]) {
+      ctx.fillText('🌀', pos.col * CELL + CELL / 2, pos.row * CELL + CELL / 2)
+    }
+  }
+
+  // ── Players ──
   const currentId = turnOrder[currentPlayerIndex]
   players.forEach((p, i) => {
     if (!p.alive) return
     const pos = (o?.pendingPos && p.id === currentId) ? o.pendingPos : p.position
     const cx = pos.col * CELL + CELL / 2
     const cy = pos.row * CELL + CELL / 2
-    const radius = CELL * 0.38
 
     ctx.beginPath()
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+    ctx.arc(cx, cy, CELL * 0.38, 0, Math.PI * 2)
     ctx.fillStyle = C.players[i % C.players.length]!
     ctx.fill()
 

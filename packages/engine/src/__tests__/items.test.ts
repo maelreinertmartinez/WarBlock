@@ -160,36 +160,28 @@ describe('volcano', () => {
 // ── Teleporter ────────────────────────────────────────────────────────────────
 
 describe('teleporter', () => {
-  it('teleports player from border to opposite border', () => {
+  it('places two portal tiles on opposite borders', () => {
     const engine = makeEngine([], ['teleporter'])
-    // p2 starts at (0,14) - top-right corner, on border
     engine.move('p1', 'right', 1)
     engine.performAction('p1', { type: 'pass' })
-    engine.move('p2', 'left', 1)  // p2 at (0,13), still on row 0 border
-    engine.performAction('p2', { type: 'use_teleporter' })
-    // row 0 → row 14, same col (13)
-    expect(engine.getState().players[1]!.position.row).toBe(14)
+    engine.move('p2', 'left', 1)
+    engine.performAction('p2', { type: 'use_teleporter', direction: 'down' })
+    const state = engine.getState()
+    // One portal at top border (row 0) and one at bottom border (row 14) of p2's column
+    expect(state.activePortals).toHaveLength(1)
+    const portal = state.activePortals[0]!
+    // Both cells should be 'portal' type on the grid
+    expect(state.grid[portal.posA.row]![portal.posA.col]).toBe('portal')
+    expect(state.grid[portal.posB.row]![portal.posB.col]).toBe('portal')
   })
 
-  it('emits player_teleported event', () => {
+  it('emits portals_placed event', () => {
     const engine = makeEngine([], ['teleporter'])
     engine.move('p1', 'right', 1)
     engine.performAction('p1', { type: 'pass' })
-    engine.move('p2', 'left', 1)  // p2 at (0,13) — on border
-    const events = engine.performAction('p2', { type: 'use_teleporter' })
-    expect(eventsOfType(events, 'player_teleported')).toHaveLength(1)
-  })
-
-  it('throws when not on border', () => {
-    const engine = makeEngine([], ['teleporter'])
-    engine.move('p1', 'right', 1)
-    engine.performAction('p1', { type: 'pass' })
-    engine.move('p2', 'down', 3)  // p2 at (3,14) — col 14 border, valid
-    engine.performAction('p2', { type: 'pass' })
-    engine.move('p1', 'right', 1)
-    engine.performAction('p1', { type: 'pass' })
-    engine.move('p2', 'left', 3)  // p2 at (3,11) — not on any border
-    expect(() => engine.performAction('p2', { type: 'use_teleporter' })).toThrow('border')
+    engine.move('p2', 'left', 1)
+    const events = engine.performAction('p2', { type: 'use_teleporter', direction: 'down' })
+    expect(eventsOfType(events, 'portals_placed')).toHaveLength(1)
   })
 })
 

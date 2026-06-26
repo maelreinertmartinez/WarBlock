@@ -1,5 +1,7 @@
 import { GameEngine } from '@warblock/engine'
-import type { Direction, FullGameState, GameEvent, PlayerAction, Position } from '@warblock/shared'
+import type { Direction, FullGameState, GameEvent, ItemType, PlayerAction, Position } from '@warblock/shared'
+
+const ALL_ITEMS: ItemType[] = ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb']
 
 type EngineId = 'p1' | 'p2'
 
@@ -12,6 +14,8 @@ export class GameSession {
     this.engineIdMap = new Map([[p1Id, 'p1'], [p2Id, 'p2']])
     this.engine.addPlayer({ id: 'p1', name: p1Name })
     this.engine.addPlayer({ id: 'p2', name: p2Name })
+    this.engine.setPlayerItems('p1', ALL_ITEMS)
+    this.engine.setPlayerItems('p2', ALL_ITEMS)
     this.engine.start()
   }
 
@@ -33,6 +37,11 @@ export class GameSession {
   movePath(serverPlayerId: string, path: Position[]): GameEvent[] {
     const eid = this.eid(serverPlayerId)
     return this.engine.movePath(eid, path)
+  }
+
+  moveStep(serverPlayerId: string, to: Position): GameEvent[] {
+    const eid = this.eid(serverPlayerId)
+    return this.engine.moveStep(eid, to)
   }
 
   performAction(serverPlayerId: string, action: PlayerAction): GameEvent[] {

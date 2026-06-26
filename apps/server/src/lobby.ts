@@ -53,6 +53,7 @@ export class Lobby {
       case 'leave_room':   if (player.roomId) this.leaveRoom(player); break
       case 'move':
       case 'move_path':
+      case 'move_step':
       case 'action':       this.handleGameMsg(player, msg); break
     }
   }
@@ -118,7 +119,7 @@ export class Lobby {
 
   private handleGameMsg(
     player: PlayerSession,
-    msg: Extract<C2SMessage, { type: 'move' | 'move_path' | 'action' }>,
+    msg: Extract<C2SMessage, { type: 'move' | 'move_path' | 'move_step' | 'action' }>,
   ): void {
     if (!player.roomId) return
     const room = this.rooms.get(player.roomId)
@@ -133,6 +134,8 @@ export class Lobby {
         events = room.session.move(player.id, msg.direction, msg.steps)
       } else if (msg.type === 'move_path') {
         events = room.session.movePath(player.id, msg.path)
+      } else if (msg.type === 'move_step') {
+        events = room.session.moveStep(player.id, msg.to)
       } else {
         events = room.session.performAction(player.id, msg.action)
       }

@@ -5,7 +5,7 @@ export interface Player {
 
 export type Direction = 'up' | 'down' | 'left' | 'right'
 
-export type CellType = 'empty' | 'trail' | 'wall_item' | 'volcano'
+export type CellType = 'empty' | 'trail' | 'wall_item' | 'volcano' | 'portal'
 
 export type ItemType = 'volcano' | 'teleporter' | 'mega_bomb' | 'guided_bomb'
 
@@ -34,10 +34,11 @@ export type PlayerAction =
   | { type: 'wall'; direction: Direction }
   | { type: 'pass' }
   | { type: 'use_volcano'; direction: Direction }
-  | { type: 'use_teleporter' }
+  | { type: 'use_teleporter'; direction: Direction }
   | { type: 'use_mega_bomb'; direction: Direction }
   | { type: 'use_guided_bomb'; direction: Direction }
   | { type: 'move_guided_bomb'; direction: Direction }
+  | { type: 'explode_guided_bomb' }
 
 export type GameEvent =
   | { type: 'player_moved'; playerId: string; from: Position; to: Position; trail: Position[] }
@@ -50,6 +51,7 @@ export type GameEvent =
   | { type: 'volcano_grew'; volcanoId: string; newCells: Position[] }
   | { type: 'volcano_expired'; volcanoId: string }
   | { type: 'player_teleported'; playerId: string; from: Position; to: Position }
+  | { type: 'portals_placed'; playerId: string; posA: Position; posB: Position }
   | { type: 'mega_bomb_fired'; playerId: string; direction: Direction; cells: Position[] }
   | { type: 'guided_bomb_placed'; playerId: string; bombId: string; position: Position }
   | { type: 'guided_bomb_moved'; playerId: string; bombId: string; from: Position; to: Position; trail: Position[] }
@@ -71,6 +73,13 @@ export interface ActiveGuidedBombState {
   turnsLeft: number
 }
 
+export interface ActivePortalState {
+  id: string
+  ownerId: string
+  posA: Position
+  posB: Position
+}
+
 export interface FullGameState {
   id: string
   grid: CellType[][]
@@ -80,10 +89,12 @@ export interface FullGameState {
   turnOrder: string[]
   currentPlayerIndex: number
   phase: 'waiting' | 'move' | 'action' | 'finished'
+  moveStepsTaken: number
   round: number
   status: 'waiting' | 'running' | 'finished'
   activeVolcanoes: ActiveVolcanoState[]
   activeGuidedBombs: ActiveGuidedBombState[]
+  activePortals: ActivePortalState[]
 }
 
 /** Kept for backward compatibility with Phase 0 stubs */

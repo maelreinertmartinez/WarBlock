@@ -60,18 +60,12 @@
 
       <div class="panel-status">
         <template v-if="!isMyTurn">⏳ Tour de l'adversaire…</template>
-        <template v-else-if="state.phase === 'move' && !pendingMove">Clique une case adjacente</template>
-        <template v-else-if="state.phase === 'move' && pendingMove">{{ pendingMove.steps }}/5 pas — continue ou confirme</template>
+        <template v-else-if="state.phase === 'move' && state.moveStepsTaken === 0">Clique une case adjacente (max 5)</template>
+        <template v-else-if="state.phase === 'move' && state.moveStepsTaken > 0">{{ state.moveStepsTaken }}/5 — déplace encore ou choisis une action</template>
         <template v-else-if="state.phase === 'action' && !selectedAction">Choisis une action</template>
         <template v-else-if="state.phase === 'action' && selectedAction && !pendingActionPreview">1er clic → prévisualiser</template>
         <template v-else-if="state.phase === 'action' && pendingActionPreview">2e clic → confirmer</template>
       </div>
-
-      <button
-        v-if="pendingMove && isMyTurn && state.phase === 'move'"
-        class="btn-confirm"
-        @click="confirmMove"
-      >✔ Confirmer ({{ pendingMove.steps }} pas)</button>
 
       <div class="panel-sep" />
 
@@ -107,12 +101,46 @@
 
       <div class="panel-sep" />
 
-      <div class="panel-consumables-header">Consommables :</div>
-      <div class="panel-actions">
-        <button class="action-item inactive" disabled><span class="action-icon">🌋</span><span class="action-label">Volcan</span></button>
-        <button class="action-item inactive" disabled><span class="action-icon">🚀</span><span class="action-label">Missile</span></button>
-        <button class="action-item inactive" disabled><span class="action-icon">🌀</span><span class="action-label">Teleporter</span></button>
-      </div>
+      <!-- Items (Phase 4) -->
+      <template v-if="myItems.available.length">
+        <div class="panel-consumables-header">Items :</div>
+        <div class="panel-actions">
+          <button
+            v-for="item in myItems.available"
+            :key="item"
+            class="action-item"
+            :class="{
+              active: selectedAction === item,
+              inactive: myItems.used.includes(item) || isItemDisabled(item),
+            }"
+            :disabled="!isActionPhase || myItems.used.includes(item) || isItemDisabled(item)"
+            @click="useItem(item)"
+          >
+            <span class="action-icon">{{ ITEM_META[item].icon }}</span>
+            <span class="action-label">{{ ITEM_META[item].label }}</span>
+            <span v-if="myItems.used.includes(item)" class="item-used-badge">✓</span>
+          </button>
+          <template v-if="hasActiveGuidedBomb">
+            <button
+              class="action-item"
+              :class="{ active: selectedAction === 'move_guided_bomb' }"
+              :disabled="!isActionPhase || activeGuidedBombTurnsLeft <= 0"
+              @click="toggleAction('move_guided_bomb')"
+            >
+              <span class="action-icon">➡️</span>
+              <span class="action-label">Déplacer ({{ activeGuidedBombTurnsLeft }})</span>
+            </button>
+            <button
+              class="action-item"
+              :disabled="!isActionPhase"
+              @click="sendAction({ type: 'explode_guided_bomb' })"
+            >
+              <span class="action-icon">💥</span>
+              <span class="action-label">Exploser</span>
+            </button>
+          </template>
+        </div>
+      </template>
 
       <button class="btn-abandon-inline" @click="emit('leave')">Quitter</button>
     </aside>
@@ -123,11 +151,13 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import GameCanvas from './GameCanvas.vue'
 import { gameSocket } from '../services/socket'
-import type { Direction, FullGameState, GameEvent, PlayerAction, Position } from '@warblock/shared'
+import type { Direction, FullGameState, GameEvent, PlayerAction, Position, ItemType } from '@warblock/shared'
 import type { S2CMessage } from '@warblock/shared'
 import {
   inBounds, dirDelta, adjacentDirection, hoverDirection,
-  bombPreviewCells, wallPreviewCells, EMPTY_OVERLAY,
+  bombPreviewCells, wallPreviewCells, megaBombPreviewCells,
+  volcanoPreviewLayers, teleporterPreviewCells,
+  EMPTY_OVERLAY,
 } from '../game/gameUtils'
 import type { CanvasOverlay } from '../game/gameUtils'
 
@@ -146,9 +176,9 @@ const emit = defineEmits<{
 const state      = ref<FullGameState | null>(props.initState)
 const myEngineId = ref(props.myEngineId)
 const toast            = ref('')
-const pendingMove      = ref<{ steps: number; path: Position[]; currentPos: Position } | null>(null)
-const selectedAction   = ref<'bomb' | 'wall' | null>(null)
-const pendingActionPreview = ref<{ direction: Direction; cells: Position[] } | null>(null)
+type ActionMode = 'bomb' | 'wall' | ItemType | 'move_guided_bomb' | null
+const selectedAction   = ref<ActionMode>(null)
+const pendingActionPreview = ref<{ direction: Direction; cells: Position[]; layers?: { cells: Position[]; alpha: number }[] } | null>(null)
 
 // ── Zoom / pan (same as GameScreen) ─────────────────────────────────────────
 const viewportRef = ref<HTMLElement | null>(null)
@@ -255,7 +285,10 @@ const currentEnginePlayerId = computed(() => {
 })
 
 const isMyTurn     = computed(() => currentEnginePlayerId.value === myEngineId.value)
-const isActionPhase = computed(() => isMyTurn.value && state.value?.phase === 'action')
+const isActionPhase = computed(() =>
+  isMyTurn.value &&
+  (state.value?.phase === 'action' || (state.value?.phase === 'move' && (state.value?.moveStepsTaken ?? 0) >= 1))
+)
 
 const myPlayer = computed(() => state.value?.players.find(p => p.id === myEngineId.value))
 
@@ -264,33 +297,63 @@ const overlay = computed((): CanvasOverlay => {
   const s = state.value
 
   if (s.phase === 'move') {
-    const pending = pendingMove.value
-    const currentPos = pending?.currentPos ?? myPlayer.value?.position
-    if (!currentPos) return EMPTY_OVERLAY
+    const playerPos = myPlayer.value?.position
+    if (!playerPos) return EMPTY_OVERLAY
     const stepTargets: Position[] = []
-    if (!pending || pending.steps < 5) {
+    if (s.moveStepsTaken < 5) {
       for (const d of (['up', 'down', 'left', 'right'] as Direction[])) {
         const dv = dirDelta(d)
-        const next: Position = { row: currentPos.row + dv.row, col: currentPos.col + dv.col }
-        if (inBounds(next) && s.grid[next.row]![next.col] === 'empty' && !(pending?.path.some(p => p.row === next.row && p.col === next.col)))
+        const next: Position = { row: playerPos.row + dv.row, col: playerPos.col + dv.col }
+        const cellType = s.grid[next.row]?.[next.col]
+        const isOccupied = s.players.some(p => p.alive && p.id !== myEngineId.value && p.position.row === next.row && p.position.col === next.col)
+        const hasBomb = s.activeGuidedBombs.some(b => b.position.row === next.row && b.position.col === next.col)
+        if (inBounds(next) && (cellType === 'empty' || cellType === 'portal') && !isOccupied && !hasBomb)
           stepTargets.push(next)
       }
     }
-    const startPos = myPlayer.value?.position
-    const trailPreview = pending && startPos ? [startPos, ...pending.path.slice(0, -1)] : []
-    return { trailPreview, pendingPos: pending?.currentPos ?? null, stepTargets, actionTargets: [], actionPreview: null }
+    // Also show action targets if an action is selected during move phase
+    if (selectedAction.value && s.moveStepsTaken >= 1) {
+      const mode = selectedAction.value
+      if (mode === 'teleporter') {
+        return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
+      }
+      if (pendingActionPreview.value) {
+        return { ...EMPTY_OVERLAY, actionPreview: { type: mode, cells: pendingActionPreview.value.cells, layers: pendingActionPreview.value.layers } }
+      }
+      const refPos = mode === 'move_guided_bomb'
+        ? (s.activeGuidedBombs.find(b => b.ownerId === myEngineId.value)?.position ?? playerPos)
+        : playerPos
+      const actionTargets: Position[] = []
+      for (const d2 of (['up', 'down', 'left', 'right'] as Direction[])) {
+        const dv2 = dirDelta(d2)
+        const first: Position = { row: refPos.row + dv2.row, col: refPos.col + dv2.col }
+        if (inBounds(first)) actionTargets.push(first)
+      }
+      return { trailPreview: [], pendingPos: null, stepTargets: [], actionTargets, actionPreview: null }
+    }
+    return { trailPreview: [], pendingPos: null, stepTargets, actionTargets: [], actionPreview: null }
   }
 
   if (s.phase === 'action' && selectedAction.value) {
     const playerPos = myPlayer.value?.position
     if (!playerPos) return EMPTY_OVERLAY
-    if (pendingActionPreview.value) {
-      return { ...EMPTY_OVERLAY, actionPreview: { type: selectedAction.value, cells: pendingActionPreview.value.cells } }
+    const mode = selectedAction.value
+    if (mode === 'teleporter') {
+      return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
     }
+    if (pendingActionPreview.value) {
+      return {
+        ...EMPTY_OVERLAY,
+        actionPreview: { type: mode, cells: pendingActionPreview.value.cells, layers: pendingActionPreview.value.layers },
+      }
+    }
+    const refPos = mode === 'move_guided_bomb'
+      ? (s.activeGuidedBombs.find(b => b.ownerId === myEngineId.value)?.position ?? playerPos)
+      : playerPos
     const actionTargets: Position[] = []
     for (const d of (['up', 'down', 'left', 'right'] as Direction[])) {
       const dv = dirDelta(d)
-      const first: Position = { row: playerPos.row + dv.row, col: playerPos.col + dv.col }
+      const first: Position = { row: refPos.row + dv.row, col: refPos.col + dv.col }
       if (inBounds(first)) actionTargets.push(first)
     }
     return { ...EMPTY_OVERLAY, actionTargets }
@@ -299,8 +362,7 @@ const overlay = computed((): CanvasOverlay => {
 })
 
 watch([() => state.value?.phase, () => state.value?.currentPlayerIndex], () => {
-  pendingMove.value = null
-  selectedAction.value = null
+  selectedAction.value       = null
   pendingActionPreview.value = null
 })
 
@@ -335,51 +397,118 @@ function onCellClick(cell: Position) {
 }
 
 function handleMoveClick(cell: Position) {
-  const s = state.value!
-  const pending = pendingMove.value
-  const currentPos = pending?.currentPos ?? myPlayer.value?.position
-  if (!currentPos) return
-  if (!adjacentDirection(currentPos, cell)) return
-  if (s.grid[cell.row]?.[cell.col] !== 'empty') return
-  if (pending?.path.some(p => p.row === cell.row && p.col === cell.col)) return
-  const newPath = [...(pending?.path ?? []), cell]
-  pendingMove.value = { steps: newPath.length, path: newPath, currentPos: cell }
-  if (newPath.length >= 5) confirmMove()
+  if (selectedAction.value) { handleActionClick(cell); return }
+  const playerPos = myPlayer.value?.position
+  if (!playerPos) return
+  if (!adjacentDirection(playerPos, cell)) return
+  gameSocket.send({ type: 'move_step', to: cell })
 }
 
 function handleActionClick(cell: Position) {
   if (!selectedAction.value) return
   const playerPos = myPlayer.value?.position
   if (!playerPos) return
-  const dir = hoverDirection(playerPos, cell)
+  const mode = selectedAction.value
+
+  // Teleporter: 1-click confirm
+  if (mode === 'teleporter') {
+    const dir = hoverDirection(playerPos, cell)
+    if (!dir) return
+    sendAction({ type: 'use_teleporter', direction: dir })
+    selectedAction.value = null
+    return
+  }
+
+  const refPos = mode === 'move_guided_bomb'
+    ? (state.value!.activeGuidedBombs.find(b => b.ownerId === myEngineId.value)?.position ?? playerPos)
+    : playerPos
+  const dir = hoverDirection(refPos, cell)
   if (!dir) return
   if (!pendingActionPreview.value) {
-    const cells = selectedAction.value === 'bomb'
-      ? bombPreviewCells(state.value!.grid, playerPos, dir)
-      : wallPreviewCells(playerPos, dir)
-    pendingActionPreview.value = { direction: dir, cells }
+    let cells: Position[] = []
+    let layers = undefined
+    if (mode === 'bomb') {
+      cells = bombPreviewCells(state.value!.grid, playerPos, dir)
+    } else if (mode === 'wall') {
+      cells = wallPreviewCells(playerPos, dir)
+    } else if (mode === 'mega_bomb') {
+      cells = megaBombPreviewCells(state.value!.grid, playerPos, dir)
+    } else if (mode === 'volcano') {
+      const d = dirDelta(dir)
+      const center = { row: playerPos.row + d.row, col: playerPos.col + d.col }
+      cells = inBounds(center) ? [center] : []
+      layers = volcanoPreviewLayers(center)
+    } else if (mode === 'guided_bomb') {
+      const d = dirDelta(dir)
+      const target = { row: playerPos.row + d.row, col: playerPos.col + d.col }
+      cells = inBounds(target) ? [target] : []
+    } else if (mode === 'move_guided_bomb') {
+      const d = dirDelta(dir)
+      const target = { row: refPos.row + d.row, col: refPos.col + d.col }
+      cells = inBounds(target) ? [target] : []
+    }
+    pendingActionPreview.value = { direction: dir, cells, layers }
   } else {
-    sendAction({ type: selectedAction.value, direction: pendingActionPreview.value.direction })
+    const confirmedDir = pendingActionPreview.value.direction
+    if (mode === 'bomb' || mode === 'wall') sendAction({ type: mode, direction: confirmedDir })
+    else if (mode === 'volcano')          sendAction({ type: 'use_volcano',     direction: confirmedDir })
+    else if (mode === 'mega_bomb')        sendAction({ type: 'use_mega_bomb',   direction: confirmedDir })
+    else if (mode === 'guided_bomb')      sendAction({ type: 'use_guided_bomb', direction: confirmedDir })
+    else if (mode === 'move_guided_bomb') sendAction({ type: 'move_guided_bomb', direction: confirmedDir })
     pendingActionPreview.value = null
     selectedAction.value = null
   }
 }
 
-function confirmMove() {
-  const m = pendingMove.value
-  if (!m || m.steps < 1) return
-  pendingMove.value = null
-  gameSocket.send({ type: 'move_path', path: m.path })
+const ITEM_META: Record<ItemType, { icon: string; label: string; needsDir: boolean }> = {
+  volcano:     { icon: '🌋', label: 'Volcan',       needsDir: true  },
+  teleporter:  { icon: '🌀', label: 'Téléporteur',  needsDir: false },
+  mega_bomb:   { icon: '💥', label: 'Mega Bombe',   needsDir: true  },
+  guided_bomb: { icon: '🚀', label: 'Bombe guidée', needsDir: true  },
 }
 
-function toggleAction(type: 'bomb' | 'wall') {
+const myItems = computed(() => {
+  const player = myPlayer.value
+  if (!player) return { available: [] as ItemType[], used: [] as ItemType[] }
+  return player.items
+})
+
+const myOnBorder = computed(() => {
+  const pos = myPlayer.value?.position
+  if (!pos || !state.value) return false
+  const g = state.value.gridSize
+  return pos.row === 0 || pos.row === g - 1 || pos.col === 0 || pos.col === g - 1
+})
+
+function isItemDisabled(item: ItemType): boolean {
+  if (item === 'teleporter') return !myOnBorder.value
+  return false
+}
+
+const hasActiveGuidedBomb = computed(() =>
+  (state.value?.activeGuidedBombs ?? []).some(b => b.ownerId === myEngineId.value),
+)
+
+const activeGuidedBombTurnsLeft = computed(() =>
+  state.value?.activeGuidedBombs.find(b => b.ownerId === myEngineId.value)?.turnsLeft ?? 0,
+)
+
+function toggleAction(type: NonNullable<ActionMode>) {
   if (!isActionPhase.value) return
   if (selectedAction.value === type) { selectedAction.value = null; pendingActionPreview.value = null }
   else { selectedAction.value = type; pendingActionPreview.value = null }
 }
 
+function useItem(item: ItemType) {
+  if (!isActionPhase.value) return
+  if (myItems.value.used.includes(item)) return
+  toggleAction(item)
+}
+
 function sendAction(action: PlayerAction) {
-  if (!isMyTurn.value || state.value?.phase !== 'action') return
+  if (!isMyTurn.value) return
+  const phase = state.value?.phase
+  if (phase !== 'action' && phase !== 'move') return
   gameSocket.send({ type: 'action', action })
 }
 

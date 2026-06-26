@@ -15,6 +15,7 @@ export type C2SMessage =
   | { type: 'leave_room' }
   | { type: 'move';      direction: Direction; steps: number }
   | { type: 'move_path'; path: Position[] }
+  | { type: 'move_step'; to: Position }
   | { type: 'action';    action: PlayerAction }
   | { type: 'rematch' }
 

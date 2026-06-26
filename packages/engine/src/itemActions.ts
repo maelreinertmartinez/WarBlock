@@ -18,12 +18,20 @@ export interface InternalGuidedBomb {
   turnsLeft: number
 }
 
+export interface InternalPortal {
+  id: string
+  ownerId: string
+  posA: Position
+  posB: Position
+}
+
 export interface ItemContext {
   grid: CellType[][]
   gridSize: number
   players: PlayerState[]
   activeVolcanoes: InternalVolcano[]
   activeGuidedBombs: InternalGuidedBomb[]
+  activePortals: InternalPortal[]
   eliminate: (id: string, reason: 'bomb' | 'volcano') => GameEvent[]
   nextId: () => string
 }
@@ -93,24 +101,39 @@ export function applyVolcano(ctx: ItemContext, player: PlayerState, dir: Directi
 
 // ── Teleporter ────────────────────────────────────────────────────────────────
 
-export function applyTeleporter(ctx: ItemContext, player: PlayerState): GameEvent[] {
-  const { row, col } = player.position
-  const size = ctx.gridSize
-  if (row !== 0 && row !== size - 1 && col !== 0 && col !== size - 1) {
-    throw new Error('Must be on a border to use teleporter')
+export function applyTeleporter(ctx: ItemContext, player: PlayerState, dir: Direction): GameEvent[] {
+  const pos = player.position
+  const onBorder = pos.row === 0 || pos.row === ctx.gridSize - 1 || pos.col === 0 || pos.col === ctx.gridSize - 1
+  if (!onBorder) throw new Error('Le téléporteur ne peut être utilisé que depuis le bord de la carte')
+
+  // Scan from the opposite wall toward the player — farthest empty cell wins
+  function nearestFromWall(startRow: number, startCol: number, dr: number, dc: number): Position | null {
+    let r = startRow, c = startCol
+    while (r >= 0 && r < ctx.gridSize && c >= 0 && c < ctx.gridSize) {
+      if (ctx.grid[r]![c] === 'empty') return { row: r, col: c }
+      r += dr; c += dc
+    }
+    return null
   }
 
-  const dest: Position = {
-    row: row === 0 ? size - 1 : row === size - 1 ? 0 : row,
-    col: col === 0 ? size - 1 : col === size - 1 ? 0 : col,
+  let nearest: Position | null = null
+  if (dir === 'up' || dir === 'down') {
+    const wallRow = pos.row === 0 ? ctx.gridSize - 1 : 0
+    const dr = pos.row === 0 ? -1 : 1
+    nearest = nearestFromWall(wallRow, pos.col, dr, 0)
+  } else {
+    const wallCol = pos.col === 0 ? ctx.gridSize - 1 : 0
+    const dc = pos.col === 0 ? -1 : 1
+    nearest = nearestFromWall(pos.row, wallCol, 0, dc)
   }
 
-  const landing = bfsNearestEmpty(ctx.grid, dest, size)
-  if (!landing) throw new Error('No empty cell available at destination')
+  if (!nearest) throw new Error('Aucune case disponible de l\'autre côté')
 
-  const from = { ...player.position }
-  player.position = landing
-  return [{ type: 'player_teleported', playerId: player.id, from, to: { ...landing } }]
+  const from = { ...pos }
+  ctx.grid[from.row]![from.col] = 'trail'
+  player.position = { ...nearest }
+
+  return [{ type: 'player_teleported', playerId: player.id, from, to: { ...nearest } }]
 }
 
 // ── Mega Bomb ─────────────────────────────────────────────────────────────────
@@ -175,6 +198,7 @@ export function applyMoveGuidedBomb(ctx: ItemContext, player: PlayerState, dir: 
   const from = { ...bomb.position }
   ctx.grid[from.row]![from.col] = 'trail'
   bomb.position = { ...next }
+  bomb.turnsLeft--
 
   return [{
     type: 'guided_bomb_moved',
@@ -186,6 +210,13 @@ export function applyMoveGuidedBomb(ctx: ItemContext, player: PlayerState, dir: 
   }]
 }
 
+export function applyExplodeGuidedBomb(ctx: ItemContext, player: PlayerState): GameEvent[] {
+  const idx = ctx.activeGuidedBombs.findIndex(b => b.ownerId === player.id)
+  if (idx === -1) throw new Error('No active guided bomb to explode')
+  const [bomb] = ctx.activeGuidedBombs.splice(idx, 1)
+  return explodeGuidedBomb(ctx, bomb!)
+}
+
 // ── Cycle Phase ───────────────────────────────────────────────────────────────
 
 export function processCycleEffects(ctx: ItemContext): GameEvent[] {
@@ -193,23 +224,28 @@ export function processCycleEffects(ctx: ItemContext): GameEvent[] {
 
   for (let i = ctx.activeVolcanoes.length - 1; i >= 0; i--) {
     const v = ctx.activeVolcanoes[i]!
-    v.radius++
+
+    // Skip growth on the very first cycle (grace period so placer can escape)
+    const growing = v.cyclesLeft < VOLCANO_CYCLES
     v.cyclesLeft--
 
-    const newCells: Position[] = []
-    for (let dr = -v.radius; dr <= v.radius; dr++) {
-      const absDc = v.radius - Math.abs(dr)
-      const dcs = absDc === 0 ? [0] : [absDc, -absDc]
-      for (const dc of dcs) {
-        const cell: Position = { row: v.center.row + dr, col: v.center.col + dc }
-        if (!inBounds(cell, ctx.gridSize)) continue
-        if (ctx.grid[cell.row]![cell.col] === 'volcano') continue
-        ctx.grid[cell.row]![cell.col] = 'volcano'
-        newCells.push({ ...cell })
-        for (const p of playersAt(ctx.players, cell)) events.push(...ctx.eliminate(p.id, 'volcano'))
+    if (growing) {
+      v.radius++
+      const newCells: Position[] = []
+      for (let dr = -v.radius; dr <= v.radius; dr++) {
+        const absDc = v.radius - Math.abs(dr)
+        const dcs = absDc === 0 ? [0] : [absDc, -absDc]
+        for (const dc of dcs) {
+          const cell: Position = { row: v.center.row + dr, col: v.center.col + dc }
+          if (!inBounds(cell, ctx.gridSize)) continue
+          if (ctx.grid[cell.row]![cell.col] === 'volcano') continue
+          ctx.grid[cell.row]![cell.col] = 'volcano'
+          newCells.push({ ...cell })
+          for (const p of playersAt(ctx.players, cell)) events.push(...ctx.eliminate(p.id, 'volcano'))
+        }
       }
+      events.push({ type: 'volcano_grew', volcanoId: v.id, newCells })
     }
-    events.push({ type: 'volcano_grew', volcanoId: v.id, newCells })
 
     if (v.cyclesLeft <= 0) {
       ctx.activeVolcanoes.splice(i, 1)
@@ -219,7 +255,7 @@ export function processCycleEffects(ctx: ItemContext): GameEvent[] {
 
   for (let i = ctx.activeGuidedBombs.length - 1; i >= 0; i--) {
     const bomb = ctx.activeGuidedBombs[i]!
-    bomb.turnsLeft--
+    // turnsLeft is consumed by move actions; explode only if fully used up
     if (bomb.turnsLeft <= 0) {
       ctx.activeGuidedBombs.splice(i, 1)
       events.push(...explodeGuidedBomb(ctx, bomb))
