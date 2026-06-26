@@ -24,8 +24,18 @@
       <!-- Waiting room -->
       <div v-if="inRoom" class="waiting-box">
         <p>Salle <code class="room-code">{{ currentRoomId }}</code>
-          <span class="player-count">({{ roomPlayers.length }}/{{ roomMaxPlayers }})</span>
+          <span class="player-count">({{ roomPlayers.length }}/{{ roomSettings.maxPlayers }})</span>
         </p>
+
+        <div class="room-settings-summary">
+          <span>{{ roomSettings.rounds }} manche{{ roomSettings.rounds > 1 ? 's' : '' }}</span>
+          <span>·</span>
+          <span>{{ roomSettings.maxSteps }} pas max</span>
+          <span>·</span>
+          <span>Grille {{ roomSettings.gridSize === 'auto' ? 'auto' : roomSettings.gridSize + '×' + roomSettings.gridSize }}</span>
+          <span>·</span>
+          <span>{{ roomSettings.allowedItems.length }} item{{ roomSettings.allowedItems.length > 1 ? 's' : '' }}</span>
+        </div>
 
         <div class="player-list">
           <div v-for="p in roomPlayers" :key="p.id" class="player-slot">
@@ -53,15 +63,53 @@
       <!-- Room list -->
       <template v-else>
         <div class="lobby-actions">
+          <!-- Settings panel -->
+          <details class="settings-panel">
+            <summary class="settings-summary">⚙ Paramètres de la partie</summary>
+            <div class="settings-grid">
+              <label class="setting-label">Joueurs</label>
+              <select v-model="newSettings.maxPlayers" class="setting-input">
+                <option :value="2">2</option>
+                <option :value="3">3</option>
+                <option :value="4">4</option>
+              </select>
+
+              <label class="setting-label">Manches</label>
+              <select v-model="newSettings.rounds" class="setting-input">
+                <option :value="1">1</option>
+                <option :value="3">3</option>
+                <option :value="5">5</option>
+              </select>
+
+              <label class="setting-label">Pas max</label>
+              <select v-model="newSettings.maxSteps" class="setting-input">
+                <option :value="1">1</option>
+                <option :value="3">3</option>
+                <option :value="5">5</option>
+              </select>
+
+              <label class="setting-label">Grille</label>
+              <select v-model="newSettings.gridSize" class="setting-input">
+                <option value="auto">Auto</option>
+                <option :value="15">15×15</option>
+                <option :value="19">19×19</option>
+                <option :value="21">21×21</option>
+              </select>
+
+              <label class="setting-label" style="align-self:start">Items</label>
+              <div class="items-checkboxes">
+                <label v-for="item in ALL_ITEMS" :key="item" class="item-check">
+                  <input type="checkbox" :value="item" v-model="newSettings.allowedItems" />
+                  {{ ITEM_LABELS[item] }}
+                </label>
+              </div>
+            </div>
+          </details>
+
           <div class="create-row">
-            <select v-model="createMaxPlayers" class="select-players">
-              <option :value="2">2 joueurs</option>
-              <option :value="3">3 joueurs</option>
-              <option :value="4">4 joueurs</option>
-            </select>
             <button class="btn-primary" @click="createRoom">➕ Créer une partie</button>
+            <button class="btn-secondary" @click="refreshRooms">↻ Actualiser</button>
           </div>
-          <button class="btn-secondary" @click="refreshRooms">↻ Actualiser</button>
         </div>
 
         <div class="room-list">
@@ -83,14 +131,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { gameSocket } from '../services/socket'
-import type { FullGameState, RoomInfo, S2CMessage } from '@warblock/shared'
+import type { FullGameState, ItemType, RoomInfo, RoomSettings, S2CMessage } from '@warblock/shared'
+import { DEFAULT_ROOM_SETTINGS } from '@warblock/shared'
 
 const emit = defineEmits<{
   back: []
   'game-start': [payload: { yourPlayerId: string; yourEngineId: string; state: FullGameState }]
 }>()
+
+const ALL_ITEMS: ItemType[] = ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb']
+const ITEM_LABELS: Record<ItemType, string> = {
+  volcano: 'Volcan', teleporter: 'Téléporteur', mega_bomb: 'Mega Bombe', guided_bomb: 'Bombe guidée',
+}
 
 const nameInput  = ref('')
 const playerName = ref('')
@@ -98,16 +152,17 @@ const myPlayerId = ref('')
 const authed     = ref(false)
 const rooms      = ref<RoomInfo[]>([])
 const inRoom     = ref(false)
-const currentRoomId  = ref('')
-const roomHostId     = ref('')
-const roomMaxPlayers = ref<2 | 3 | 4>(2)
-const roomPlayers    = ref<Array<{ id: string; name: string }>>([])
-const createMaxPlayers = ref<2 | 3 | 4>(2)
-const errorMsg   = ref('')
+const currentRoomId = ref('')
+const roomHostId    = ref('')
+const roomPlayers   = ref<Array<{ id: string; name: string }>>([])
+const errorMsg      = ref('')
+
+const newSettings = reactive<RoomSettings>({ ...DEFAULT_ROOM_SETTINGS })
+const roomSettings = ref<RoomSettings>({ ...DEFAULT_ROOM_SETTINGS })
 
 const isHost     = computed(() => myPlayerId.value === roomHostId.value)
 const emptySlots = computed(() => {
-  const n = roomMaxPlayers.value - roomPlayers.value.length
+  const n = roomSettings.value.maxPlayers - roomPlayers.value.length
   return Array.from({ length: Math.max(0, n) }, (_, i) => i)
 })
 
@@ -123,7 +178,7 @@ function auth() {
 
 function createRoom() {
   errorMsg.value = ''
-  gameSocket.send({ type: 'create_room', maxPlayers: createMaxPlayers.value })
+  gameSocket.send({ type: 'create_room', settings: { ...newSettings } })
 }
 
 function joinRoom(roomId: string) {
@@ -161,7 +216,7 @@ onMounted(() => {
     gameSocket.on<Extract<S2CMessage, { type: 'room_joined' }>>('room_joined', msg => {
       currentRoomId.value = msg.roomId
       roomHostId.value = msg.hostId
-      roomMaxPlayers.value = msg.maxPlayers
+      roomSettings.value = msg.settings
       roomPlayers.value = msg.players
       inRoom.value = true
     }),
@@ -281,6 +336,59 @@ onUnmounted(() => unsubs.forEach(u => u()))
   color: #4cc9f0;
   font-size: 0.85rem;
   letter-spacing: 2px;
+}
+
+.settings-panel {
+  width: 100%;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.settings-summary {
+  padding: 10px 14px;
+  cursor: pointer;
+  font-size: 0.9rem;
+  color: #8b949e;
+  user-select: none;
+}
+.settings-summary:hover { color: #c9d1d9; }
+.settings-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  align-items: center;
+}
+.setting-label { font-size: 0.85rem; color: #8b949e; white-space: nowrap; }
+.setting-input {
+  padding: 6px 10px;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  color: #c9d1d9;
+  font-size: 0.85rem;
+  cursor: pointer;
+  width: 100%;
+}
+.items-checkboxes { display: flex; flex-direction: column; gap: 4px; }
+.item-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: #c9d1d9;
+  cursor: pointer;
+}
+.item-check input { accent-color: #1f6feb; cursor: pointer; }
+
+.room-settings-summary {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: #8b949e;
+  justify-content: center;
 }
 
 .waiting-box {

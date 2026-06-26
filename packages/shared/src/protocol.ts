@@ -1,4 +1,4 @@
-import type { Direction, FullGameState, GameEvent, PlayerAction, Position } from './types'
+import type { Direction, FullGameState, GameEvent, PlayerAction, Position, RoomSettings } from './types'
 
 export interface RoomInfo {
   id: string
@@ -11,7 +11,7 @@ export interface RoomInfo {
 
 export type C2SMessage =
   | { type: 'auth';       name: string }
-  | { type: 'create_room'; maxPlayers?: 2 | 3 | 4 }
+  | { type: 'create_room'; settings: RoomSettings }
   | { type: 'join_room';  roomId: string }
   | { type: 'leave_room' }
   | { type: 'start_game' }
@@ -27,7 +27,7 @@ export type S2CMessage =
   | { type: 'welcome';              playerId: string }
   | { type: 'room_list';            rooms: RoomInfo[] }
   | { type: 'room_created';         roomId: string }
-  | { type: 'room_joined';          roomId: string; hostId: string; maxPlayers: 2 | 3 | 4; players: Array<{ id: string; name: string }> }
+  | { type: 'room_joined';          roomId: string; hostId: string; settings: RoomSettings; players: Array<{ id: string; name: string }> }
   | { type: 'room_left' }
   | { type: 'game_start';           state: FullGameState; yourPlayerId: string; yourEngineId: string }
   | { type: 'state_update';         state: FullGameState; events: GameEvent[] }

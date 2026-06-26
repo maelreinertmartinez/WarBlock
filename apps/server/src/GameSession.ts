@@ -1,20 +1,23 @@
 import { GameEngine } from '@warblock/engine'
-import type { Direction, FullGameState, GameEvent, ItemType, PlayerAction, Position } from '@warblock/shared'
-
-const ALL_ITEMS: ItemType[] = ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb']
+import type { Direction, FullGameState, GameEvent, PlayerAction, Position, RoomSettings } from '@warblock/shared'
 
 export class GameSession {
   readonly engine: GameEngine
   private engineIdMap: Map<string, string>
 
-  constructor(players: Array<{ serverId: string; name: string }>) {
-    this.engine = new GameEngine(`game-${Date.now()}`)
+  constructor(players: Array<{ serverId: string; name: string }>, settings: RoomSettings) {
+    this.engine = new GameEngine(`game-${Date.now()}`, {
+      rounds: settings.rounds,
+      maxSteps: settings.maxSteps,
+      gridSize: settings.gridSize,
+      allowedItems: settings.allowedItems,
+    })
     this.engineIdMap = new Map()
     players.forEach((p, i) => {
       const eid = `p${i + 1}`
       this.engineIdMap.set(p.serverId, eid)
       this.engine.addPlayer({ id: eid, name: p.name })
-      this.engine.setPlayerItems(eid, ALL_ITEMS)
+      this.engine.setPlayerItems(eid, settings.allowedItems)
     })
     this.engine.start()
   }

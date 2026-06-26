@@ -3,7 +3,7 @@
 
     <!-- ── Mobile-only top bar ── -->
     <header class="mobile-header">
-      <span class="mh-round">Manche {{ state?.round ?? 1 }}/3</span>
+      <span class="mh-round">Manche {{ state?.round ?? 1 }}/{{ state?.totalRounds ?? 3 }}</span>
       <span class="mh-scores">
         <template v-for="(p, i) in (state?.players ?? [])" :key="p.id">
           <span :style="{ color: PLAYER_COLORS[i] }">{{ p.name }} {{ state?.scores[p.id] ?? 0 }}</span>
@@ -42,7 +42,7 @@
     <aside v-if="state" class="control-panel">
 
       <div class="panel-hud">
-        <div class="panel-round">Manche {{ state.round }}/3</div>
+        <div class="panel-round">Manche {{ state.round }}/{{ state.totalRounds }}</div>
         <div class="panel-scores">
           <div v-for="(p, i) in state.players" :key="p.id" class="panel-score-row">
             <span class="panel-player-dot" :style="{ color: PLAYER_COLORS[i] }">●</span>
@@ -54,8 +54,8 @@
 
       <div class="panel-status">
         <template v-if="!isMyTurn">⏳ Tour de {{ currentPlayerName }}…</template>
-        <template v-else-if="state.phase === 'move' && state.moveStepsTaken === 0">Clique une case adjacente (max 5)</template>
-        <template v-else-if="state.phase === 'move' && state.moveStepsTaken > 0">{{ state.moveStepsTaken }}/5 — déplace encore ou choisis une action</template>
+        <template v-else-if="state.phase === 'move' && state.moveStepsTaken === 0">Clique une case adjacente (max {{ state.maxSteps }})</template>
+        <template v-else-if="state.phase === 'move' && state.moveStepsTaken > 0">{{ state.moveStepsTaken }}/{{ state.maxSteps }} — déplace encore ou choisis une action</template>
         <template v-else-if="state.phase === 'action' && !selectedAction">Choisis une action</template>
         <template v-else-if="state.phase === 'action' && selectedAction && !pendingActionPreview">1er clic → prévisualiser</template>
         <template v-else-if="state.phase === 'action' && pendingActionPreview">2e clic → confirmer</template>

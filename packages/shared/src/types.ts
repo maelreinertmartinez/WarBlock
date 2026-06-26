@@ -91,10 +91,20 @@ export interface FullGameState {
   phase: 'waiting' | 'move' | 'action' | 'finished'
   moveStepsTaken: number
   round: number
+  totalRounds: number
+  maxSteps: number
   status: 'waiting' | 'running' | 'finished'
   activeVolcanoes: ActiveVolcanoState[]
   activeGuidedBombs: ActiveGuidedBombState[]
   activePortals: ActivePortalState[]
+}
+
+export interface RoomSettings {
+  maxPlayers: 2 | 3 | 4
+  rounds: number
+  maxSteps: number
+  gridSize: number | 'auto'
+  allowedItems: ItemType[]
 }
 
 /** Kept for backward compatibility with Phase 0 stubs */

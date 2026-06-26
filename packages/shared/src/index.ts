@@ -14,6 +14,17 @@ export const ITEM_UNLOCK_TIERS = [
   { gamesNeeded: 10, items: ['guided_bomb' as const] },
 ] as const
 
+import type { ItemType, RoomSettings } from './types'
+export type { RoomSettings }
+
+export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
+  maxPlayers: 2,
+  rounds: 3,
+  maxSteps: 5,
+  gridSize: 'auto',
+  allowedItems: ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb'] as ItemType[],
+}
+
 export const GRID_SIZES: Record<number, number> = { 2: 15, 3: 19, 4: 21 }
 
 export function cornersForSize(size: number): Array<{ row: number; col: number }> {

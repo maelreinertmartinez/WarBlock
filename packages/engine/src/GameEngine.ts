@@ -8,6 +8,7 @@ import type {
   GameEvent,
   FullGameState,
   ItemType,
+  RoomSettings,
 } from '@warblock/shared'
 import {
   MAX_PLAYERS,
@@ -79,6 +80,7 @@ function wallCells(origin: Position, dir: Direction, gridSize: number): Position
 
 export class GameEngine {
   private readonly id: string
+  private settings: Pick<RoomSettings, 'rounds' | 'maxSteps' | 'gridSize' | 'allowedItems'>
   private gridSize: number
   private grid: CellType[][]
   private players: PlayerState[]
@@ -96,8 +98,14 @@ export class GameEngine {
   private idCounter: number
   private moveStepsTaken: number
 
-  constructor(id: string) {
+  constructor(id: string, settings?: Partial<Pick<RoomSettings, 'rounds' | 'maxSteps' | 'gridSize' | 'allowedItems'>>) {
     this.id = id
+    this.settings = {
+      rounds: settings?.rounds ?? ROUNDS,
+      maxSteps: settings?.maxSteps ?? MOVE_MAX_STEPS,
+      gridSize: settings?.gridSize ?? 'auto',
+      allowedItems: settings?.allowedItems ?? ['volcano', 'teleporter', 'mega_bomb', 'guided_bomb'],
+    }
     this.gridSize = 15
     this.grid = createGrid(15)
     this.players = []
@@ -139,8 +147,8 @@ export class GameEngine {
 
   start(): void {
     if (this.players.length < MIN_PLAYERS) throw new Error(`Need at least ${MIN_PLAYERS} players`)
-    // Determine grid size from player count and place players in corners
-    this.gridSize = GRID_SIZES[this.players.length] ?? 15
+    const gs = this.settings.gridSize
+    this.gridSize = gs === 'auto' ? (GRID_SIZES[this.players.length] ?? 15) : gs
     this.grid = createGrid(this.gridSize)
     const corners = cornersForSize(this.gridSize)
     this.players.forEach((p, i) => { p.position = { ...corners[i]! } })
@@ -160,6 +168,8 @@ export class GameEngine {
       phase: this.phase,
       moveStepsTaken: this.moveStepsTaken,
       round: this.round,
+      totalRounds: this.settings.rounds,
+      maxSteps: this.settings.maxSteps,
       status: this.status,
       activeVolcanoes: this.activeVolcanoes.map(v => ({
         id: v.id, ownerId: v.ownerId, center: { ...v.center }, radius: v.radius, cyclesLeft: v.cyclesLeft,
@@ -179,7 +189,7 @@ export class GameEngine {
     if (this.phase !== 'move') throw new Error('Not in move phase')
     const player = this.currentLivePlayer()
     if (player.id !== playerId) throw new Error('Not your turn')
-    if (steps < 1 || steps > MOVE_MAX_STEPS) throw new Error(`Steps must be 1–${MOVE_MAX_STEPS}`)
+    if (steps < 1 || steps > this.settings.maxSteps) throw new Error(`Steps must be 1–${this.settings.maxSteps}`)
 
     const events: GameEvent[] = []
     const from: Position = { ...player.position }
@@ -213,7 +223,7 @@ export class GameEngine {
     if (this.phase !== 'move') throw new Error('Not in move phase')
     const player = this.currentLivePlayer()
     if (player.id !== playerId) throw new Error('Not your turn')
-    if (this.moveStepsTaken >= MOVE_MAX_STEPS) throw new Error('Maximum steps reached')
+    if (this.moveStepsTaken >= this.settings.maxSteps) throw new Error('Maximum steps reached')
 
     const pos = player.position
     const dr = Math.abs(next.row - pos.row)
@@ -241,7 +251,7 @@ export class GameEngine {
     player.position = { ...to }
     this.moveStepsTaken++
 
-    if (this.moveStepsTaken >= MOVE_MAX_STEPS) this.phase = 'action'
+    if (this.moveStepsTaken >= this.settings.maxSteps) this.phase = 'action'
 
     return [{ type: 'player_moved', playerId, from, to, trail: [from] }]
   }
@@ -337,7 +347,7 @@ export class GameEngine {
       this.scores[id] = (this.scores[id] ?? 0) + pts
     })
 
-    if (this.round < ROUNDS) {
+    if (this.round < this.settings.rounds) {
       this.startRound(this.round + 1)
     } else {
       this.phase = 'finished'

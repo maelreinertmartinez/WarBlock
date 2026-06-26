@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import type { WebSocket } from 'ws'
-import type { C2SMessage, GameEvent, RoomInfo, S2CMessage } from '@warblock/shared'
+import type { C2SMessage, GameEvent, RoomInfo, RoomSettings, S2CMessage } from '@warblock/shared'
+import { DEFAULT_ROOM_SETTINGS } from '@warblock/shared'
 import { GameSession } from './GameSession.js'
 
 interface PlayerSession {
@@ -13,7 +14,7 @@ interface PlayerSession {
 interface GameRoom {
   id: string
   hostId: string
-  maxPlayers: 2 | 3 | 4
+  settings: RoomSettings
   players: PlayerSession[]
   session: GameSession | null
 }
@@ -50,7 +51,7 @@ export class Lobby {
         player.name = (msg.name || 'Joueur').slice(0, 24).trim()
         this.broadcastRoomList()
         break
-      case 'create_room':  this.createRoom(player, msg.maxPlayers ?? 2); break
+      case 'create_room':  this.createRoom(player, msg.settings); break
       case 'join_room':    this.joinRoom(player, msg.roomId); break
       case 'leave_room':   if (player.roomId) this.leaveRoom(player); break
       case 'start_game':   this.hostStartGame(player); break
@@ -63,10 +64,10 @@ export class Lobby {
 
   // ── Room management ───────────────────────────────────────────────────────
 
-  private createRoom(player: PlayerSession, maxPlayers: 2 | 3 | 4): void {
+  private createRoom(player: PlayerSession, settings: RoomSettings): void {
     if (player.roomId) this.leaveRoom(player)
     const id = randomUUID().slice(0, 6).toUpperCase()
-    const room: GameRoom = { id, hostId: player.id, maxPlayers, players: [player], session: null }
+    const room: GameRoom = { id, hostId: player.id, settings, players: [player], session: null }
     this.rooms.set(id, room)
     player.roomId = id
     this.send(player.ws, { type: 'room_created', roomId: id })
@@ -74,7 +75,7 @@ export class Lobby {
       type: 'room_joined',
       roomId: id,
       hostId: player.id,
-      maxPlayers,
+      settings,
       players: [{ id: player.id, name: player.name }],
     })
     this.broadcastRoomList()
@@ -82,8 +83,8 @@ export class Lobby {
 
   private joinRoom(player: PlayerSession, roomId: string): void {
     const room = this.rooms.get(roomId)
-    if (!room)                                  { this.send(player.ws, { type: 'error', message: 'Salle introuvable' }); return }
-    if (room.players.length >= room.maxPlayers) { this.send(player.ws, { type: 'error', message: 'Salle pleine' }); return }
+    if (!room)                                              { this.send(player.ws, { type: 'error', message: 'Salle introuvable' }); return }
+    if (room.players.length >= room.settings.maxPlayers)    { this.send(player.ws, { type: 'error', message: 'Salle pleine' }); return }
     if (room.session)                           { this.send(player.ws, { type: 'error', message: 'Partie déjà commencée' }); return }
     if (player.roomId) this.leaveRoom(player)
 
@@ -92,7 +93,7 @@ export class Lobby {
     this.broadcastRoomState(room)
     this.broadcastRoomList()
 
-    if (room.players.length === room.maxPlayers) this.startGame(room)
+    if (room.players.length === room.settings.maxPlayers) this.startGame(room)
   }
 
   private leaveRoom(player: PlayerSession): void {
@@ -126,7 +127,7 @@ export class Lobby {
   // ── Game ──────────────────────────────────────────────────────────────────
 
   private startGame(room: GameRoom): void {
-    room.session = new GameSession(room.players.map(p => ({ serverId: p.id, name: p.name })))
+    room.session = new GameSession(room.players.map(p => ({ serverId: p.id, name: p.name })), room.settings)
     const state = room.session.getState()
     for (const p of room.players) {
       this.send(p.ws, {
@@ -177,7 +178,7 @@ export class Lobby {
         type: 'room_joined',
         roomId: room.id,
         hostId: room.hostId,
-        maxPlayers: room.maxPlayers,
+        settings: room.settings,
         players: infos,
       })
     }
@@ -185,12 +186,12 @@ export class Lobby {
 
   private getRoomList(): RoomInfo[] {
     return Array.from(this.rooms.values())
-      .filter(r => r.players.length < r.maxPlayers && !r.session)
+      .filter(r => r.players.length < r.settings.maxPlayers && !r.session)
       .map(r => ({
         id: r.id,
         hostName: r.players[0]?.name ?? '?',
         playerCount: r.players.length,
-        maxPlayers: r.maxPlayers,
+        maxPlayers: r.settings.maxPlayers,
       }))
   }
 
