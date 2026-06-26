@@ -12,9 +12,9 @@ import type {
 import {
   MAX_PLAYERS,
   MIN_PLAYERS,
-  GRID_SIZE,
+  GRID_SIZES,
   ROUNDS,
-  CORNERS,
+  cornersForSize,
   MOVE_MAX_STEPS,
   BOMB_RANGE,
 } from '@warblock/shared'
@@ -79,6 +79,7 @@ function wallCells(origin: Position, dir: Direction, gridSize: number): Position
 
 export class GameEngine {
   private readonly id: string
+  private gridSize: number
   private grid: CellType[][]
   private players: PlayerState[]
   private scores: Record<string, number>
@@ -97,7 +98,8 @@ export class GameEngine {
 
   constructor(id: string) {
     this.id = id
-    this.grid = createGrid(GRID_SIZE)
+    this.gridSize = 15
+    this.grid = createGrid(15)
     this.players = []
     this.scores = {}
     this.turnOrder = []
@@ -117,11 +119,10 @@ export class GameEngine {
   addPlayer(player: Player): void {
     if (this.status !== 'waiting') throw new Error('Game already started')
     if (this.players.length >= MAX_PLAYERS) throw new Error('Game is full')
-    const corner = CORNERS[this.players.length]!
     this.players.push({
       id: player.id,
       name: player.name,
-      position: { ...corner },
+      position: { row: 0, col: 0 }, // overridden in start()
       alive: true,
       eliminatedOrder: null,
       items: { available: [], used: [] },
@@ -138,6 +139,11 @@ export class GameEngine {
 
   start(): void {
     if (this.players.length < MIN_PLAYERS) throw new Error(`Need at least ${MIN_PLAYERS} players`)
+    // Determine grid size from player count and place players in corners
+    this.gridSize = GRID_SIZES[this.players.length] ?? 15
+    this.grid = createGrid(this.gridSize)
+    const corners = cornersForSize(this.gridSize)
+    this.players.forEach((p, i) => { p.position = { ...corners[i]! } })
     this.status = 'running'
     this.startRound(1)
   }
@@ -146,7 +152,7 @@ export class GameEngine {
     return {
       id: this.id,
       grid: this.grid,
-      gridSize: GRID_SIZE,
+      gridSize: this.gridSize,
       players: this.players,
       scores: { ...this.scores },
       turnOrder: [...this.turnOrder],
@@ -183,7 +189,7 @@ export class GameEngine {
 
     for (let i = 0; i < steps; i++) {
       const next: Position = { row: pos.row + delta.row, col: pos.col + delta.col }
-      const cellType = inBounds(next, GRID_SIZE) ? this.grid[next.row]![next.col] : null
+      const cellType = inBounds(next, this.gridSize) ? this.grid[next.row]![next.col] : null
       if (!cellType || (cellType !== 'empty' && cellType !== 'portal')) break
       if (this.players.some(p => p.alive && p.id !== playerId && posEqual(p.position, next))) break
       this.grid[pos.row]![pos.col] = 'trail'
@@ -213,7 +219,7 @@ export class GameEngine {
     const dr = Math.abs(next.row - pos.row)
     const dc = Math.abs(next.col - pos.col)
     if (dr + dc !== 1) throw new Error('Must move to orthogonally adjacent cell')
-    if (!inBounds(next, GRID_SIZE)) throw new Error('Out of bounds')
+    if (!inBounds(next, this.gridSize)) throw new Error('Out of bounds')
     const cellType = this.grid[next.row]![next.col]
     if (cellType !== 'empty' && cellType !== 'portal') throw new Error('Cell is not empty')
     if (this.players.some(p => p.alive && p.id !== playerId && posEqual(p.position, next))) {
@@ -286,14 +292,15 @@ export class GameEngine {
 
   private startRound(round: number): void {
     this.round = round
-    this.grid = createGrid(GRID_SIZE)
+    this.grid = createGrid(this.gridSize)
     this.eliminationCounter = 0
     this.activeVolcanoes = []
     this.activeGuidedBombs = []
     this.activePortals = []
 
+    const corners = cornersForSize(this.gridSize)
     this.players.forEach((p, i) => {
-      p.position = { ...CORNERS[i]! }
+      p.position = { ...corners[i]! }
       p.alive = true
       p.eliminatedOrder = null
       p.items.used = []
@@ -400,7 +407,7 @@ export class GameEngine {
   private itemCtx(): ItemContext {
     return {
       grid: this.grid,
-      gridSize: GRID_SIZE,
+      gridSize: this.gridSize,
       players: this.players,
       activeVolcanoes: this.activeVolcanoes,
       activeGuidedBombs: this.activeGuidedBombs,
@@ -430,7 +437,7 @@ export class GameEngine {
 
     for (let i = 0; i < BOMB_RANGE; i++) {
       const next: Position = { row: pos.row + delta.row, col: pos.col + delta.col }
-      if (!inBounds(next, GRID_SIZE)) break
+      if (!inBounds(next, this.gridSize)) break
       const cell = this.grid[next.row]![next.col]
       if (cell === 'wall_item') break
       this.grid[next.row]![next.col] = 'trail'
@@ -445,7 +452,7 @@ export class GameEngine {
   }
 
   private placeWall(player: PlayerState, direction: Direction): GameEvent[] {
-    const cells = wallCells(player.position, direction, GRID_SIZE)
+    const cells = wallCells(player.position, direction, this.gridSize)
     for (const c of cells) this.grid[c.row]![c.col] = 'wall_item'
     return [{ type: 'wall_placed', playerId: player.id, cells }]
   }
@@ -465,7 +472,7 @@ export class GameEngine {
     return (['up', 'down', 'left', 'right'] as Direction[]).some(dir => {
       const delta = directionDelta(dir)
       const next: Position = { row: player.position.row + delta.row, col: player.position.col + delta.col }
-      if (!inBounds(next, GRID_SIZE)) return false
+      if (!inBounds(next, this.gridSize)) return false
       const cell = this.grid[next.row]![next.col]
       if (cell !== 'empty' && cell !== 'portal') return false
       if (this.players.some(p => p.alive && p.id !== player.id && posEqual(p.position, next))) return false

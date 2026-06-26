@@ -1,8 +1,8 @@
 import type { CellType, Direction, Position } from '@warblock/shared'
 import { GRID_SIZE } from '@warblock/shared'
 
-export function inBounds(p: Position): boolean {
-  return p.row >= 0 && p.row < GRID_SIZE && p.col >= 0 && p.col < GRID_SIZE
+export function inBounds(p: Position, gridSize = GRID_SIZE): boolean {
+  return p.row >= 0 && p.row < gridSize && p.col >= 0 && p.col < gridSize
 }
 
 export function dirDelta(dir: Direction): Position {
@@ -32,13 +32,13 @@ export function hoverDirection(from: Position, to: Position): Direction | null {
   return dc > 0 ? 'right' : 'left'
 }
 
-export function bombPreviewCells(grid: CellType[][], from: Position, dir: Direction): Position[] {
+export function bombPreviewCells(grid: CellType[][], from: Position, dir: Direction, gridSize = GRID_SIZE): Position[] {
   const d = dirDelta(dir)
   const cells: Position[] = []
   let pos = { ...from }
   for (let i = 0; i < 5; i++) {
     const next: Position = { row: pos.row + d.row, col: pos.col + d.col }
-    if (!inBounds(next)) break
+    if (!inBounds(next, gridSize)) break
     if (grid[next.row]![next.col] === 'wall_item') break
     cells.push({ ...next })
     pos = next
@@ -46,7 +46,7 @@ export function bombPreviewCells(grid: CellType[][], from: Position, dir: Direct
   return cells
 }
 
-export function wallPreviewCells(from: Position, dir: Direction): Position[] {
+export function wallPreviewCells(from: Position, dir: Direction, gridSize = GRID_SIZE): Position[] {
   const d = dirDelta(dir)
   const front: Position = { row: from.row + d.row, col: from.col + d.col }
   const cells: Position[] =
@@ -61,21 +61,21 @@ export function wallPreviewCells(from: Position, dir: Direction): Position[] {
           { row: front.row,     col: front.col },
           { row: front.row + 1, col: front.col },
         ]
-  return cells.filter(inBounds)
+  return cells.filter(p => inBounds(p, gridSize))
 }
 
 /** Cells a mega_bomb would hit (3-wide swath). */
-export function megaBombPreviewCells(grid: CellType[][], from: Position, dir: Direction): Position[] {
+export function megaBombPreviewCells(grid: CellType[][], from: Position, dir: Direction, gridSize = GRID_SIZE): Position[] {
   const d = dirDelta(dir)
   const perp: Position = (dir === 'up' || dir === 'down') ? { row: 0, col: 1 } : { row: 1, col: 0 }
   const cells: Position[] = []
   let pos = { ...from }
   for (let step = 0; step < 8; step++) {
     const front: Position = { row: pos.row + d.row, col: pos.col + d.col }
-    if (!inBounds(front)) break
+    if (!inBounds(front, gridSize)) break
     if (grid[front.row]![front.col] === 'wall_item') break
     for (const cell of [front, { row: front.row + perp.row, col: front.col + perp.col }, { row: front.row - perp.row, col: front.col - perp.col }]) {
-      if (inBounds(cell) && grid[cell.row]![cell.col] !== 'wall_item') cells.push(cell)
+      if (inBounds(cell, gridSize) && grid[cell.row]![cell.col] !== 'wall_item') cells.push(cell)
     }
     pos = front
   }
@@ -85,7 +85,7 @@ export function megaBombPreviewCells(grid: CellType[][], from: Position, dir: Di
 /** Volcano growth rings — layers[0] = cycle 2 (ring 1), layers[3] = cycle 5 (ring 4). */
 export interface PreviewLayer { cells: Position[]; alpha: number }
 
-export function volcanoPreviewLayers(center: Position): PreviewLayer[] {
+export function volcanoPreviewLayers(center: Position, gridSize = GRID_SIZE): PreviewLayer[] {
   const layers: PreviewLayer[] = []
   const alphas = [0.55, 0.38, 0.22, 0.12]
   const existing = new Set<string>([`${center.row},${center.col}`])
@@ -97,7 +97,7 @@ export function volcanoPreviewLayers(center: Position): PreviewLayer[] {
       for (const dc of absDc === 0 ? [0] : [absDc, -absDc]) {
         const p: Position = { row: center.row + dr, col: center.col + dc }
         const key = `${p.row},${p.col}`
-        if (inBounds(p) && !existing.has(key)) {
+        if (inBounds(p, gridSize) && !existing.has(key)) {
           ring.push(p)
           existing.add(key)
         }
@@ -113,8 +113,8 @@ export function volcanoPreviewLayers(center: Position): PreviewLayer[] {
  * Scans from the opposite wall toward the player to find the farthest empty cell.
  * Returns 1 destination (non-corner border) or 2 (corner).
  */
-export function teleporterPreviewCells(from: Position, grid: CellType[][]): Position[] {
-  const size = GRID_SIZE
+export function teleporterPreviewCells(from: Position, grid: CellType[][], gridSize = GRID_SIZE): Position[] {
+  const size = gridSize
   const results: Position[] = []
 
   function nearestFromWall(startRow: number, startCol: number, dr: number, dc: number): Position | null {

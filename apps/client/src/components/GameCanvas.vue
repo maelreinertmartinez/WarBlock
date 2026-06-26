@@ -3,6 +3,7 @@
     ref="canvasEl"
     :width="SIZE"
     :height="SIZE"
+    :key="SIZE"
     class="game-canvas"
     :style="{ cursor: canvasCursor }"
     @mousemove="onMouseMove"
@@ -14,11 +15,17 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, computed } from 'vue'
 import type { FullGameState, Position } from '@warblock/shared'
-import { GRID_SIZE } from '@warblock/shared'
 import type { CanvasOverlay } from '../game/gameUtils'
 
 const CELL = 36
-const SIZE = GRID_SIZE * CELL
+
+const props = defineProps<{
+  state: FullGameState
+  overlay?: CanvasOverlay
+}>()
+
+const gridSize = computed(() => props.state.gridSize)
+const SIZE = computed(() => gridSize.value * CELL)
 
 const C = {
   bg:       '#0d1117',
@@ -30,11 +37,6 @@ const C = {
   gridLine: '#21262d',
   players:  ['#4cc9f0', '#f72585', '#7209b7', '#3a0ca3'] as const,
 }
-
-const props = defineProps<{
-  state: FullGameState
-  overlay?: CanvasOverlay
-}>()
 
 const emit = defineEmits<{
   'cell-click': [pos: Position]
@@ -62,7 +64,8 @@ function cellFromEvent(e: MouseEvent): Position | null {
   const scaleY = canvas.height / rect.height
   const row = Math.floor((e.clientY - rect.top)  * scaleY / CELL)
   const col = Math.floor((e.clientX - rect.left) * scaleX / CELL)
-  if (row < 0 || row >= GRID_SIZE || col < 0 || col >= GRID_SIZE) return null
+  const gs = gridSize.value
+  if (row < 0 || row >= gs || col < 0 || col >= gs) return null
   return { row, col }
 }
 
@@ -98,12 +101,14 @@ function draw() {
   const { grid, players, turnOrder, currentPlayerIndex, activeGuidedBombs, activePortals } = props.state
   const o = props.overlay
 
+  const gs = gridSize.value
+  const sz = SIZE.value
   ctx.fillStyle = C.bg
-  ctx.fillRect(0, 0, SIZE, SIZE)
+  ctx.fillRect(0, 0, sz, sz)
 
   // ── Cells ──
-  for (let r = 0; r < GRID_SIZE; r++) {
-    for (let c = 0; c < GRID_SIZE; c++) {
+  for (let r = 0; r < gs; r++) {
+    for (let c = 0; c < gs; c++) {
       const cell = grid[r]![c]
       const pos = { row: r, col: c }
       if (cell === 'trail') {
@@ -193,9 +198,9 @@ function draw() {
   // ── Grid lines ──
   ctx.strokeStyle = C.gridLine
   ctx.lineWidth = 1
-  for (let i = 0; i <= GRID_SIZE; i++) {
-    ctx.beginPath(); ctx.moveTo(i * CELL, 0);    ctx.lineTo(i * CELL, SIZE); ctx.stroke()
-    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(SIZE, i * CELL); ctx.stroke()
+  for (let i = 0; i <= gs; i++) {
+    ctx.beginPath(); ctx.moveTo(i * CELL, 0);    ctx.lineTo(i * CELL, sz); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(sz, i * CELL); ctx.stroke()
   }
 
   // ── Active guided bombs ──

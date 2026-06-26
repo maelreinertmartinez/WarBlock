@@ -5,13 +5,9 @@
     <header class="mobile-header">
       <span class="mh-round">Manche {{ state?.round ?? 1 }}/3</span>
       <span class="mh-scores">
-        <span :style="{ color: PLAYER_COLORS[0] }">{{ state?.players[0]?.name }}</span>
-        <strong class="mh-nums">
-          {{ state?.scores[state?.players[0]?.id ?? ''] ?? 0 }}
-          –
-          {{ state?.scores[state?.players[1]?.id ?? ''] ?? 0 }}
-        </strong>
-        <span :style="{ color: PLAYER_COLORS[1] }">{{ state?.players[1]?.name }}</span>
+        <template v-for="(p, i) in (state?.players ?? [])" :key="p.id">
+          <span :style="{ color: PLAYER_COLORS[i] }">{{ p.name }} {{ state?.scores[p.id] ?? 0 }}</span>
+        </template>
       </span>
     </header>
 
@@ -48,18 +44,16 @@
       <div class="panel-hud">
         <div class="panel-round">Manche {{ state.round }}/3</div>
         <div class="panel-scores">
-          <span :style="{ color: PLAYER_COLORS[0] }">{{ state.players[0]?.name }}</span>
-          <strong class="panel-score-nums">
-            {{ state.scores[state.players[0]?.id ?? ''] ?? 0 }}
-            –
-            {{ state.scores[state.players[1]?.id ?? ''] ?? 0 }}
-          </strong>
-          <span :style="{ color: PLAYER_COLORS[1] }">{{ state.players[1]?.name }}</span>
+          <div v-for="(p, i) in state.players" :key="p.id" class="panel-score-row">
+            <span class="panel-player-dot" :style="{ color: PLAYER_COLORS[i] }">●</span>
+            <span class="panel-player-name" :class="{ dead: !p.alive }">{{ p.name }}</span>
+            <strong class="panel-score-val">{{ state.scores[p.id] ?? 0 }}</strong>
+          </div>
         </div>
       </div>
 
       <div class="panel-status">
-        <template v-if="!isMyTurn">⏳ Tour de l'adversaire…</template>
+        <template v-if="!isMyTurn">⏳ Tour de {{ currentPlayerName }}…</template>
         <template v-else-if="state.phase === 'move' && state.moveStepsTaken === 0">Clique une case adjacente (max 5)</template>
         <template v-else-if="state.phase === 'move' && state.moveStepsTaken > 0">{{ state.moveStepsTaken }}/5 — déplace encore ou choisis une action</template>
         <template v-else-if="state.phase === 'action' && !selectedAction">Choisis une action</template>
@@ -291,6 +285,11 @@ const isActionPhase = computed(() =>
 )
 
 const myPlayer = computed(() => state.value?.players.find(p => p.id === myEngineId.value))
+const currentPlayerName = computed(() => {
+  const s = state.value
+  if (!s) return ''
+  return s.players.find(p => p.id === currentEnginePlayerId.value)?.name ?? ''
+})
 
 const overlay = computed((): CanvasOverlay => {
   if (!state.value || !isMyTurn.value) return EMPTY_OVERLAY
@@ -307,7 +306,7 @@ const overlay = computed((): CanvasOverlay => {
         const cellType = s.grid[next.row]?.[next.col]
         const isOccupied = s.players.some(p => p.alive && p.id !== myEngineId.value && p.position.row === next.row && p.position.col === next.col)
         const hasBomb = s.activeGuidedBombs.some(b => b.position.row === next.row && b.position.col === next.col)
-        if (inBounds(next) && (cellType === 'empty' || cellType === 'portal') && !isOccupied && !hasBomb)
+        if (inBounds(next, s.gridSize) && (cellType === 'empty' || cellType === 'portal') && !isOccupied && !hasBomb)
           stepTargets.push(next)
       }
     }
@@ -315,7 +314,7 @@ const overlay = computed((): CanvasOverlay => {
     if (selectedAction.value && s.moveStepsTaken >= 1) {
       const mode = selectedAction.value
       if (mode === 'teleporter') {
-        return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
+        return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid, s.gridSize) } }
       }
       if (pendingActionPreview.value) {
         return { ...EMPTY_OVERLAY, actionPreview: { type: mode, cells: pendingActionPreview.value.cells, layers: pendingActionPreview.value.layers } }
@@ -327,7 +326,7 @@ const overlay = computed((): CanvasOverlay => {
       for (const d2 of (['up', 'down', 'left', 'right'] as Direction[])) {
         const dv2 = dirDelta(d2)
         const first: Position = { row: refPos.row + dv2.row, col: refPos.col + dv2.col }
-        if (inBounds(first)) actionTargets.push(first)
+        if (inBounds(first, s.gridSize)) actionTargets.push(first)
       }
       return { trailPreview: [], pendingPos: null, stepTargets: [], actionTargets, actionPreview: null }
     }
@@ -339,7 +338,7 @@ const overlay = computed((): CanvasOverlay => {
     if (!playerPos) return EMPTY_OVERLAY
     const mode = selectedAction.value
     if (mode === 'teleporter') {
-      return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid) } }
+      return { ...EMPTY_OVERLAY, actionPreview: { type: 'teleporter', cells: teleporterPreviewCells(playerPos, s.grid, s.gridSize) } }
     }
     if (pendingActionPreview.value) {
       return {
@@ -354,7 +353,7 @@ const overlay = computed((): CanvasOverlay => {
     for (const d of (['up', 'down', 'left', 'right'] as Direction[])) {
       const dv = dirDelta(d)
       const first: Position = { row: refPos.row + dv.row, col: refPos.col + dv.col }
-      if (inBounds(first)) actionTargets.push(first)
+      if (inBounds(first, s.gridSize)) actionTargets.push(first)
     }
     return { ...EMPTY_OVERLAY, actionTargets }
   }
@@ -427,25 +426,26 @@ function handleActionClick(cell: Position) {
   if (!pendingActionPreview.value) {
     let cells: Position[] = []
     let layers = undefined
+    const gs = state.value!.gridSize
     if (mode === 'bomb') {
-      cells = bombPreviewCells(state.value!.grid, playerPos, dir)
+      cells = bombPreviewCells(state.value!.grid, playerPos, dir, gs)
     } else if (mode === 'wall') {
-      cells = wallPreviewCells(playerPos, dir)
+      cells = wallPreviewCells(playerPos, dir, gs)
     } else if (mode === 'mega_bomb') {
-      cells = megaBombPreviewCells(state.value!.grid, playerPos, dir)
+      cells = megaBombPreviewCells(state.value!.grid, playerPos, dir, gs)
     } else if (mode === 'volcano') {
       const d = dirDelta(dir)
       const center = { row: playerPos.row + d.row, col: playerPos.col + d.col }
-      cells = inBounds(center) ? [center] : []
-      layers = volcanoPreviewLayers(center)
+      cells = inBounds(center, gs) ? [center] : []
+      layers = volcanoPreviewLayers(center, gs)
     } else if (mode === 'guided_bomb') {
       const d = dirDelta(dir)
       const target = { row: playerPos.row + d.row, col: playerPos.col + d.col }
-      cells = inBounds(target) ? [target] : []
+      cells = inBounds(target, gs) ? [target] : []
     } else if (mode === 'move_guided_bomb') {
       const d = dirDelta(dir)
       const target = { row: refPos.row + d.row, col: refPos.col + d.col }
-      cells = inBounds(target) ? [target] : []
+      cells = inBounds(target, gs) ? [target] : []
     }
     pendingActionPreview.value = { direction: dir, cells, layers }
   } else {
@@ -526,8 +526,8 @@ onMounted(() => {
       state.value = msg.state
       handleEvents(msg.events)
     }),
-    gameSocket.on<Extract<S2CMessage, { type: 'opponent_disconnected' }>>('opponent_disconnected', () => {
-      showToast('⚠️ Adversaire déconnecté')
+    gameSocket.on<Extract<S2CMessage, { type: 'player_disconnected' }>>('player_disconnected', () => {
+      showToast('⚠️ Un joueur s\'est déconnecté')
       setTimeout(() => emit('leave'), 2500)
     }),
     gameSocket.on<Extract<S2CMessage, { type: 'error' }>>('error', msg => {
@@ -586,8 +586,12 @@ onUnmounted(() => {
 }
 .panel-hud { padding: 16px 14px 12px; }
 .panel-round { font-size: 1rem; font-weight: 700; color: #4cc9f0; margin-bottom: 8px; }
-.panel-scores { display: flex; flex-direction: column; gap: 2px; font-size: 0.85rem; }
-.panel-score-nums { font-size: 1.4rem; font-weight: 800; color: #c9d1d9; text-align: center; letter-spacing: 2px; }
+.panel-scores { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+.panel-score-row { display: flex; align-items: center; gap: 6px; }
+.panel-player-dot { font-size: 0.65rem; }
+.panel-player-name { flex: 1; }
+.panel-player-name.dead { opacity: 0.35; text-decoration: line-through; }
+.panel-score-val { font-weight: 700; color: #c9d1d9; min-width: 20px; text-align: right; }
 .panel-status { padding: 8px 14px; font-size: 0.82rem; color: #8b949e; min-height: 32px; }
 .btn-confirm {
   margin: 0 12px 10px; padding: 8px; background: #1f6feb; color: #fff;
