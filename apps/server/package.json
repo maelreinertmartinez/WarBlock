@@ -13,9 +13,13 @@
   "dependencies": {
     "@warblock/engine": "*",
     "@warblock/shared": "*",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^12.11.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.0.0",
     "@types/ws": "^8.5.0",
     "tsx": "^4.19.0",

@@ -44,16 +44,26 @@
       <button class="btn-secondary" @click="screen = 'menu'">Menu</button>
     </div>
 
-    <!-- Lobby (connecting overlay) -->
+    <!-- Connecting -->
     <div v-else-if="screen === 'connecting'" class="center-screen">
       <p class="subtitle">Connexion au serveur…</p>
       <p v-if="connectError" class="error-msg">{{ connectError }}</p>
       <button class="btn-secondary" @click="screen = 'menu'">Annuler</button>
     </div>
 
+    <!-- Auth -->
+    <div v-else-if="screen === 'auth'" class="center-screen">
+      <AuthScreen
+        @logged-in="onLoggedIn"
+        @guest="onGuest"
+      />
+      <button class="btn-secondary" style="margin-top:8px" @click="leaveOnline">← Retour</button>
+    </div>
+
     <!-- Lobby -->
     <div v-else-if="screen === 'lobby'" class="center-screen">
       <LobbyScreen
+        :initial-name="myUsername || undefined"
         @back="leaveOnline"
         @game-start="onOnlineGameStart"
       />
@@ -96,10 +106,11 @@ import { ref, computed } from 'vue'
 import GameScreen from './components/GameScreen.vue'
 import LobbyScreen from './components/LobbyScreen.vue'
 import OnlineGameScreen from './components/OnlineGameScreen.vue'
+import AuthScreen from './components/AuthScreen.vue'
 import { gameSocket } from './services/socket'
-import type { FullGameState } from '@warblock/shared'
+import type { FullGameState, S2CMessage } from '@warblock/shared'
 
-type Screen = 'menu' | 'game' | 'gameover' | 'connecting' | 'lobby' | 'online-game' | 'online-gameover'
+type Screen = 'menu' | 'game' | 'gameover' | 'connecting' | 'auth' | 'lobby' | 'online-game' | 'online-gameover'
 
 const screen          = ref<Screen>('menu')
 const finalScores     = ref<Record<string, number>>({})
@@ -108,6 +119,7 @@ const onlineGameKey   = ref(0)
 const connectError    = ref('')
 const onlineInitState = ref<FullGameState | null>(null)
 const onlineEngineId  = ref('')
+const myUsername      = ref('')
 
 const maxScore = computed(() => Math.max(...Object.values(finalScores.value)))
 
@@ -124,15 +136,41 @@ function onGameOver(scores: Record<string, number>) {
 
 // ── Online ────────────────────────────────────────────────────────────────────
 async function goOnline() {
-  if (gameSocket.connected) { screen.value = 'lobby'; return }
   screen.value = 'connecting'
   connectError.value = ''
   try {
-    await gameSocket.connect()
-    screen.value = 'lobby'
+    if (!gameSocket.connected) await gameSocket.connect()
+    // Try auto-login with saved token
+    const savedToken = localStorage.getItem('wb_token')
+    if (savedToken) {
+      gameSocket.on<Extract<S2CMessage, { type: 'auth_ok' }>>('auth_ok', msg => {
+        myUsername.value = msg.username
+        gameSocket.send({ type: 'auth', name: msg.username })
+        screen.value = 'lobby'
+      })
+      gameSocket.on<Extract<S2CMessage, { type: 'auth_error' }>>('auth_error', () => {
+        localStorage.removeItem('wb_token')
+        screen.value = 'auth'
+      })
+      gameSocket.send({ type: 'login_token', token: savedToken })
+    } else {
+      screen.value = 'auth'
+    }
   } catch (e) {
     connectError.value = (e as Error).message
   }
+}
+
+function onLoggedIn(payload: { userId: string; username: string; token: string }) {
+  localStorage.setItem('wb_token', payload.token)
+  myUsername.value = payload.username
+  gameSocket.send({ type: 'auth', name: payload.username })
+  screen.value = 'lobby'
+}
+
+function onGuest() {
+  myUsername.value = ''
+  screen.value = 'lobby'
 }
 
 function onOnlineGameStart(payload: { yourPlayerId: string; yourEngineId: string; state: FullGameState }) {
